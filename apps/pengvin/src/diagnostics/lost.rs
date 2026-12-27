@@ -345,7 +345,7 @@ fn explain(trace: &Trace, told: &[Message], alive: u64, report: &mut Stability) 
             fault.memory.pressure = None;
             fault
         });
-        let killed = Exit::Signal(libc::SIGKILL);
+        let killed = Exit::Signal(crate::portable::KILL_SIGNAL);
         let device_lost = told
             .iter()
             .any(|message| matches!(message, Message::DeviceLost { .. }));
@@ -359,7 +359,7 @@ fn explain(trace: &Trace, told: &[Message], alive: u64, report: &mut Stability) 
         }
         if trace.killed_for_memory(alive, &kernel) {
             report.outcome = Outcome::Killed;
-            report.signal = Some(libc::SIGKILL);
+            report.signal = Some(crate::portable::KILL_SIGNAL);
             lost.kind = Kind::OutOfMemory;
             lost.signature = crash::signature(lost.kind, "", &[]);
             lost.memory = Some(Memory {

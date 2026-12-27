@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -329,7 +330,15 @@ fn saved_rule(file: &str, text: &str) -> Option<PathBuf> {
 const GPU_DUMP_RULE: &str = "70-pengvin-gpu-dump.rules";
 
 pub fn offer_gpu_dumps() {
+    #[cfg(not(unix))]
+    {
+        // devcoredump and udev are Linux interfaces.
+        return;
+    }
+    #[cfg(unix)]
     let user = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let user = 0;
     let text = format!(
         "SUBSYSTEM==\"devcoredump\", ACTION!=\"remove\", TEST==\"failing_device/drm\", RUN+=\"/bin/chown {user} %S%p/data\"\n"
     );
@@ -444,8 +453,19 @@ pub struct Plan {
     pub notes: Vec<Note>,
 }
 
+#[cfg(unix)]
 fn vise_preloaded() -> bool {
     !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"vise_core_get_status".as_ptr()) }.is_null()
+}
+
+#[cfg(windows)]
+fn vise_preloaded() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: the main module handle and an export lookup with a NUL-terminated name.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        !module.is_null() && GetProcAddress(module, c"vise_core_get_status".as_ptr().cast()).is_some()
+    }
 }
 
 pub fn on_path(tool: &str) -> bool {
@@ -616,7 +636,8 @@ fn stamp(game: &GameDir, driver: &Driver, gpus: &[Gpu], settings: &Settings, dec
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && name.ends_with(".dll") => continue,
             result => result.at(path.display())?,
         };
-        let modified = (i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec())).max(0);
+        let stamp = crate::portable::identity(&metadata);
+        let modified = (i128::from(stamp.mtime) * 1_000_000_000 + i128::from(stamp.mtime_nsec)).max(0);
         field(name.as_bytes());
         field(format!("{} {modified}", metadata.len()).as_bytes());
     }

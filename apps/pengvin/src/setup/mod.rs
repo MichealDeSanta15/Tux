@@ -436,6 +436,18 @@ pub fn remove(resolved: &Resolved, steps: &[Step], command: &str, reporter: &Rep
     remove_in_state(resolved, steps, &pengvin_core::paths::state_home(), command, reporter)
 }
 
+/// Whether this is root through `sudo` (a Linux ownership hazard for files under the user's home).
+fn is_sudo_root() -> bool {
+    #[cfg(unix)]
+    {
+        (unsafe { libc::geteuid() }) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 pub(crate) fn remove_in_state(
     resolved: &Resolved,
     steps: &[Step],
@@ -445,7 +457,7 @@ pub(crate) fn remove_in_state(
 ) -> Result<(), Failure> {
     let settings = &resolved.settings;
     let deps = &settings.paths.deps;
-    if unsafe { libc::geteuid() } == 0 && std::env::var_os("SUDO_UID").is_some() {
+    if is_sudo_root() && std::env::var_os("SUDO_UID").is_some() {
         return Err(Failure::Config(format!(
             "setup under sudo would leave {deps} owned by root: run it as yourself"
         )));
@@ -507,7 +519,7 @@ fn install_with_model(
     *current = StartupStep::Setup;
     let settings = &resolved.settings;
     let deps = &settings.paths.deps;
-    if unsafe { libc::geteuid() } == 0 && std::env::var_os("SUDO_UID").is_some() {
+    if is_sudo_root() && std::env::var_os("SUDO_UID").is_some() {
         return Err(Failure::Config(format!(
             "setup under sudo would leave {deps} owned by root: run it as yourself"
         )));

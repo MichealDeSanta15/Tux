@@ -1,22 +1,41 @@
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
 
 const STRIDE: usize = 64;
 const BYTES: usize = (1 << 17) * STRIDE;
+
+#[cfg(unix)]
 const SEALS: i32 = libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
+/// A sealed shared memory file for the VA-event log. Linux hands it to the parent through
+/// `/proc/<pid>/fd`; Windows has no descriptor passing here yet, so the log is not kept.
+#[cfg(unix)]
 pub(super) fn open() -> Option<File> {
     let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
     let file = pengvin_linux::sys::memfd(c"pengvin-va", flags, BYTES).ok()?;
     (unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, SEALS) } == 0).then_some(file)
 }
 
+#[cfg(not(unix))]
+pub(super) fn open() -> Option<File> {
+    None
+}
+
+#[cfg(unix)]
 pub(super) fn share(file: &File) -> (u32, i32) {
     (std::process::id(), file.as_raw_fd())
 }
 
+#[cfg(not(unix))]
+pub(super) fn share(_file: &File) -> (u32, i32) {
+    (0, 0)
+}
+
+#[cfg(unix)]
 pub(super) fn watch((pid, fd): (u32, i32)) {
     let Ok(file) = OpenOptions::new().read(true).write(true).open(format!("/proc/{pid}/fd/{fd}")) else { return };
     let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
@@ -25,6 +44,9 @@ pub(super) fn watch((pid, fd): (u32, i32)) {
         pengvin_gpu::vk::context::watch_addresses(file);
     }
 }
+
+#[cfg(not(unix))]
+pub(super) fn watch(_shared: (u32, i32)) {}
 
 struct Event<'a> {
     sequence: u64,
@@ -75,7 +97,7 @@ pub(super) fn describe(file: &File, lines: &[(Option<f64>, String)]) -> Vec<Stri
         }
         if data.is_empty() {
             data.resize(BYTES, 0);
-            if file.read_exact_at(&mut data, 0).is_err() || data[..8] == [0; 8] {
+            if crate::portable::read_exact_at(file, &mut data, 0).is_err() || data[..8] == [0; 8] {
                 return output;
             }
         }

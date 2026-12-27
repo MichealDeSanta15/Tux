@@ -61,7 +61,7 @@ pub fn build(dir: &Path, reporter: &Reporter) -> Result<(), Failure> {
     let include = work.join("include");
     fs::create_dir(&include).at(include.display())?;
     for headers in ["vulkan", "vk_video"] {
-        std::os::unix::fs::symlink(Path::new("/usr/include").join(headers), include.join(headers)).at(headers)?;
+        crate::portable::symlink_dir(&Path::new("/usr/include").join(headers), &include.join(headers)).at(headers)?;
     }
     let run = |cmd: &mut Command| tool::shows(cmd.current_dir(work), reporter).map_err(Failure::Build);
     run(Command::new("python3").arg("build_variants_vk.py").arg(dir.join(FRAMEGEN_DLL)).arg("."))?;

@@ -1,6 +1,9 @@
 //! Restart at the launcher: only it has the original config layers and can prepare a fresh title.
 use std::fs::File;
-use std::os::fd::{AsRawFd, RawFd};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+use crate::RawFd;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::ExitCode;
@@ -40,13 +43,13 @@ pub(super) enum After {
 #[derive(Default)]
 pub(super) struct Launcher {
     instance: Option<File>,
-    last_start: Option<libc::time_t>,
+    last_start: Option<crate::portable::Time>,
     same_second: usize,
     replaced_driver: bool,
 }
 
 impl Launcher {
-    pub(super) fn run_id(&mut self, started: libc::time_t) -> String {
+    pub(super) fn run_id(&mut self, started: crate::portable::Time) -> String {
         // The performance history reader expects date-time-pid. Pad the PID on a
         // same-second restart so even that launch gets a separate log and record.
         if self.last_start.replace(started) == Some(started) {
@@ -73,12 +76,21 @@ impl Launcher {
             && let Ok(current) = path.metadata()
         {
             let held = file.metadata().at(path.display())?;
-            if (current.dev(), current.ino()) == (held.dev(), held.ino()) {
+            let (current, held) = (crate::portable::identity(&current), crate::portable::identity(&held));
+            if (current.dev, current.ino) == (held.dev, held.ino) {
+                #[cfg(unix)]
                 return Ok(file.as_raw_fd());
+                #[cfg(windows)]
+                return Ok(0);
             }
         }
         let file = psm::reserve_instance(&path).map_err(Failure::Locked)?;
+        #[cfg(unix)]
         let fd = file.as_raw_fd();
+        // On Windows the open file itself (opened with no sharing) is the instance lock; the
+        // title process adopts it through its own lock, so no descriptor is inherited.
+        #[cfg(windows)]
+        let fd = 0;
         self.instance = Some(file);
         Ok(fd)
     }

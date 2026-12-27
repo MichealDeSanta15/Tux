@@ -284,7 +284,7 @@ fn trace(modules: &Modules, thread: &Seen) -> Trace {
 }
 
 fn ours(thread: &Seen, steps: &[Step]) -> Option<Asked> {
-    let asleep = matches!(thread.blocked, Some(Syscall::Blocked { nr: Some(nr), .. }) if nr == libc::SYS_futex as u64);
+    let asleep = matches!(thread.blocked, Some(Syscall::Blocked { nr: Some(nr), .. }) if nr == crate::portable::FUTEX_SYSCALL);
     if !asleep {
         return None;
     }

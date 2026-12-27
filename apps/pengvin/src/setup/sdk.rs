@@ -158,7 +158,6 @@ fn vulkan_programs(folder: &Path, reporter: &Reporter) -> Result<(), Failure> {
 
 pub fn verified(path: &Path, digest: &str) -> bool {
     use std::collections::HashMap;
-    use std::os::unix::fs::MetadataExt;
     use std::sync::{LazyLock, Mutex};
     type Identity = (u64, u64, i64, i64, u64);
     static HASHES: LazyLock<Mutex<HashMap<PathBuf, (Identity, String)>>> =
@@ -167,7 +166,8 @@ pub fn verified(path: &Path, digest: &str) -> bool {
     if !m.is_file() {
         return false;
     }
-    let id = (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len());
+    let stamp = crate::portable::identity(&m);
+    let id = (stamp.dev, stamp.ino, stamp.ctime, stamp.ctime_nsec, m.len());
     let mut hashes = HASHES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((old, hash)) = hashes.get(path)
         && *old == id
@@ -186,9 +186,9 @@ pub fn verified(path: &Path, digest: &str) -> bool {
 const IDLE: u32 = 3;
 
 fn stamp(path: &Path) -> Option<(u64, u64, i64, i64, u64)> {
-    use std::os::unix::fs::MetadataExt;
     let file = std::fs::metadata(path).ok()?;
-    Some((file.dev(), file.ino(), file.ctime(), file.ctime_nsec(), file.len()))
+    let id = crate::portable::identity(&file);
+    Some((id.dev, id.ino, id.ctime, id.ctime_nsec, file.len()))
 }
 
 fn wait(pause: Duration) -> bool {

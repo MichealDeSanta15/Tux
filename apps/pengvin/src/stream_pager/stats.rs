@@ -112,13 +112,19 @@ pub(super) struct Limits {
 
 impl Limits {
     fn read() -> Limits {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
+        #[cfg(unix)]
+        let fds = {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit writes the one struct it is given.
+            (unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0)
+                .then_some(limit.rlim_cur)
         };
-        // SAFETY: getrlimit writes the one struct it is given.
-        let fds = (unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0)
-            .then_some(limit.rlim_cur);
+        // Windows has no per-process descriptor limit to read.
+        #[cfg(not(unix))]
+        let fds = None;
         Limits { fds, maps: pengvin_linux::mem::most_maps() }
     }
 }

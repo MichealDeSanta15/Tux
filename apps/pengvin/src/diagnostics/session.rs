@@ -1,4 +1,4 @@
-use std::os::fd::RawFd;
+use crate::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;

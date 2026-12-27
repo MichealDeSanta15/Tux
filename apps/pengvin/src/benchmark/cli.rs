@@ -416,12 +416,19 @@ pub(super) fn launch(
     };
     if preparing {
         let done = passed? == Passed::Done;
-        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-        let peak = if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) } == 0 {
-            (unsafe { usage.assume_init() }.ru_maxrss as u64).saturating_mul(1024)
-        } else {
-            0
+        // Peak child memory: `getrusage(RUSAGE_CHILDREN)` on Linux; Windows has no equivalent
+        // accounting here, so the field reads 0.
+        #[cfg(unix)]
+        let peak = {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) } == 0 {
+                (unsafe { usage.assume_init() }.ru_maxrss as u64).saturating_mul(1024)
+            } else {
+                0
+            }
         };
+        #[cfg(not(unix))]
+        let peak = 0u64;
         run::emit(measurement::Event::Prepared {
             ready: done && (wanted == Precompile::Off || precompile::ready(&steps, wanted)),
             reused, peak_ram: peak,

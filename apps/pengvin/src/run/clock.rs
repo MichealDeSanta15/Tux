@@ -1,32 +1,56 @@
-use std::ffi::CStr;
+//! Timestamps in the run's log and record names.
 
-pub fn now() -> libc::time_t {
-    unsafe { libc::time(std::ptr::null_mut()) }
+use crate::portable::{self, LocalTime, Time};
+
+pub fn now() -> Time {
+    portable::now()
 }
 
-fn format(at: libc::time_t, pattern: &CStr) -> String {
-    let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    let mut text = [0u8; 64];
-    let written = unsafe {
-        libc::localtime_r(&at, &mut local);
-        libc::strftime(text.as_mut_ptr().cast(), text.len(), pattern.as_ptr(), &local)
-    };
-    String::from_utf8_lossy(&text[..written]).into_owned()
+fn local(at: Time) -> Option<LocalTime> {
+    portable::local_time(at)
 }
 
-pub fn compact(at: libc::time_t) -> String {
-    format(at, c"%Y%m%d-%H%M%S")
+pub fn compact(at: Time) -> String {
+    local(at).map_or_else(String::new, |t| {
+        format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
+            t.year, t.month, t.day, t.hour, t.minute, t.second
+        )
+    })
 }
 
-pub fn iso(at: libc::time_t) -> String {
-    format(at, c"%Y-%m-%dT%H:%M:%S%z")
+pub fn iso(at: Time) -> String {
+    local(at).map_or_else(String::new, |t| {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}",
+            t.year,
+            t.month,
+            t.day,
+            t.hour,
+            t.minute,
+            t.second,
+            t.offset_text()
+        )
+    })
 }
 
 /// "Dec 14" this year, "Dec 14, 2025" before it.
-pub fn date(at: libc::time_t) -> String {
-    if format(at, c"%Y") == format(now(), c"%Y") { format(at, c"%b %-d") } else { format(at, c"%b %-d, %Y") }
+pub fn date(at: Time) -> String {
+    let (Some(t), Some(now)) = (local(at), local(now())) else {
+        return compact(at);
+    };
+    if t.year == now.year {
+        format!("{} {}", t.month_name(), t.day)
+    } else {
+        format!("{} {}, {}", t.month_name(), t.day, t.year)
+    }
 }
 
-pub fn journal(at: libc::time_t) -> String {
-    format(at, c"%Y-%m-%d %H:%M:%S")
+pub fn journal(at: Time) -> String {
+    local(at).map_or_else(String::new, |t| {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute, t.second
+        )
+    })
 }

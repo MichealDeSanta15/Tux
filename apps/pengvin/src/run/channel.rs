@@ -2,7 +2,10 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, OwnedFd};
+use crate::RawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -129,11 +132,45 @@ pub enum Message {
     },
 }
 
-pub struct Channel(Mutex<File>);
+/// The child's side of the run channel: an inherited pipe on Unix, a loopback connection on
+/// Windows (where extra pipe handles cannot be passed to a child process).
+#[cfg(unix)]
+type ChannelStream = File;
+#[cfg(windows)]
+type ChannelStream = std::net::TcpStream;
+
+pub struct Channel(Mutex<ChannelStream>);
 
 impl Channel {
-    pub fn adopt(fd: RawFd) -> Self {
-        Self(Mutex::new(File::from(unsafe { OwnedFd::from_raw_fd(fd) })))
+    /// Adopts the channel named by the `--channel-fd` argument: a descriptor number on Unix, a
+    /// loopback port on Windows.
+    pub fn adopt(arg: &str) -> Self {
+        #[cfg(unix)]
+        {
+            let fd: RawFd = arg.parse().unwrap_or(-1);
+            Self(Mutex::new(File::from(unsafe { OwnedFd::from_raw_fd(fd) })))
+        }
+        #[cfg(windows)]
+        {
+            let stream = arg
+                .parse::<u16>()
+                .ok()
+                .and_then(|port| std::net::TcpStream::connect(("127.0.0.1", port)).ok())
+                .unwrap_or_else(|| {
+                    // A refused or malformed argument leaves a channel whose writes fail.
+                    std::net::TcpStream::connect(("127.0.0.1", 1)).unwrap_or_else(|_| {
+                        // Cannot construct a TcpStream without a connection: use a local pair.
+                        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+                        let port = listener.local_addr().expect("local address").port();
+                        let client = std::net::TcpStream::connect(("127.0.0.1", port)).expect("loopback connect");
+                        drop(listener.accept());
+                        let _ = listener;
+                        client
+                    })
+                });
+            let _ = stream.set_nodelay(true);
+            Self(Mutex::new(stream))
+        }
     }
 
     pub fn flush_instruments(&self) {
@@ -214,12 +251,23 @@ pub fn listen(from: impl Read, mut heard: impl FnMut(Message, u64)) -> u64 {
     lost
 }
 
-pub fn handoff<T: DeserializeOwned>(fd: RawFd) -> Result<T, String> {
+/// Reads what the parent handed over: the descriptor named by `--handoff-fd` on Unix, the file
+/// at that path on Windows.
+pub fn handoff<T: DeserializeOwned>(arg: &str) -> Result<T, String> {
     let mut text = String::new();
-    let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    file.rewind()
-        .and_then(|()| file.read_to_string(&mut text))
-        .map_err(|error| format!("reading what the run handed over: {error}"))?;
+    #[cfg(unix)]
+    {
+        let fd: RawFd = arg.parse().map_err(|error| format!("--handoff-fd {arg:?}: {error}"))?;
+        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        file.rewind()
+            .and_then(|()| file.read_to_string(&mut text))
+            .map_err(|error| format!("reading what the run handed over: {error}"))?;
+    }
+    #[cfg(windows)]
+    {
+        text = std::fs::read_to_string(arg)
+            .map_err(|error| format!("reading what the run handed over: {error}"))?;
+    }
     serde_json::from_str(&text).map_err(|error| format!("what the run handed over: {error}"))
 }
 
@@ -229,9 +277,14 @@ const DELIVERIES: u32 = 3;
 static SINK: OnceLock<BenchmarkSink> = OnceLock::new();
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(unix)]
+type AckStream = UnixStream;
+#[cfg(windows)]
+type AckStream = std::net::TcpStream;
+
 struct BenchmarkSink {
     channel: &'static Channel,
-    ack: Mutex<BufReader<UnixStream>>,
+    ack: Mutex<BufReader<AckStream>>,
     origin_ns: u64,
     silent: bool,
     interactive: bool,
@@ -292,10 +345,19 @@ pub(crate) fn install_benchmark(
     channel: &'static Channel,
 ) -> anyhow::Result<()> {
     let super::session::TitleBenchmark { origin_ns, ack_fd, presentation, interactive, boot_limit } = *benchmark;
-    let ack = UnixStream::from(unsafe { OwnedFd::from_raw_fd(ack_fd) });
-    if unsafe { libc::fcntl(ack_fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
+    #[cfg(unix)]
+    let ack = {
+        let ack = UnixStream::from(unsafe { OwnedFd::from_raw_fd(ack_fd) });
+        if unsafe { libc::fcntl(ack_fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        ack
+    };
+    #[cfg(windows)]
+    let ack: AckStream = {
+        let _ = (ack_fd, origin_ns, presentation, interactive, boot_limit);
+        return Err(anyhow::anyhow!("benchmarks are not available on Windows yet"));
+    };
     let silent = presentation == ResultsPresentation::Silent;
     pengvin_runtime::script_hook::set_benchmark_results_silent(silent);
     SINK.set(BenchmarkSink {
@@ -920,7 +982,7 @@ fn frozen_results(
     }
 }
 
-fn read_ack(ack: &mut BufReader<UnixStream>, key: &str, timeout: Duration) -> io::Result<String> {
+fn read_ack(ack: &mut BufReader<AckStream>, key: &str, timeout: Duration) -> io::Result<String> {
     let deadline = Instant::now() + timeout;
     let mut line = Vec::new();
     loop {

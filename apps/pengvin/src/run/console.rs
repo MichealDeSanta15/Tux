@@ -5,9 +5,12 @@ mod script;
 
 pub(crate) use observe::changed;
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,6 +37,7 @@ fn directory() -> PathBuf {
     pengvin_core::paths::state_home().join("console")
 }
 
+#[cfg(unix)]
 fn socket(dir: &Path) -> io::Result<PathBuf> {
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() || meta.uid() != pengvin_linux::sys::euid() || meta.mode() & 0o077 != 0 {
@@ -45,6 +49,7 @@ fn socket(dir: &Path) -> io::Result<PathBuf> {
     Ok(dir.join("commands.sock"))
 }
 
+#[cfg(unix)]
 fn bind(dir: &Path) -> io::Result<UnixListener> {
     match DirBuilder::new().mode(0o700).create(dir) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
@@ -254,7 +259,14 @@ pub fn start(mut registry: Registry) -> Result<()> {
     if !dev.console_socket {
         return Ok(());
     }
+    #[cfg(not(unix))]
+    {
+        // The command console's Unix-domain socket server is not available on Windows yet.
+        return Err(anyhow::anyhow!("dev.console_socket is not available on Windows yet"));
+    }
+    #[cfg(unix)]
     let listener = bind(&directory()).context("opening the command console")?;
+    #[cfg(unix)]
     thread::spawn(Class::Background, "command console", 0, move || {
         let clients = Arc::new(());
         for stream in listener.incoming() {
@@ -285,6 +297,7 @@ pub fn start(mut registry: Registry) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn serve(
     mut stream: UnixStream,
     submit: impl FnOnce(Request, Duration) -> Answer,
@@ -370,6 +383,12 @@ pub struct Args {
     words: Vec<String>,
 }
 
+#[cfg(not(unix))]
+fn send(_dir: &Path, _request: Request, _json: bool, _out: &mut impl Write) -> Result<bool> {
+    Err(anyhow::anyhow!("the title's command console is not available on Windows yet"))
+}
+
+#[cfg(unix)]
 fn send(dir: &Path, request: Request, json: bool, out: &mut impl Write) -> Result<bool> {
     let mut stream = UnixStream::connect(socket(dir)?)?;
     let wait = match request.command.as_str() {

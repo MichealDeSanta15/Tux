@@ -3,6 +3,18 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 
+/// `VirtualAlloc` as the menu engine's hooks call it. On Windows these are the real Win32 calls;
+/// on Linux they are served by `pengvin-linux`'s memory table with an `mmap` fallback.
+#[cfg(windows)]
+pub unsafe fn VirtualAlloc(addr: *mut c_void, size: usize, ty: u32, protect: u32) -> *mut c_void {
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_RESERVE: u32 = 0x2000;
+    let ty = if ty == 0 { MEM_COMMIT | MEM_RESERVE } else { ty };
+    // SAFETY: the caller passes Win32 arguments; the OS checks the address.
+    unsafe { windows_sys::Win32::System::Memory::VirtualAlloc(addr, size, ty, protect) }
+}
+
+#[cfg(unix)]
 pub unsafe fn VirtualAlloc(addr: *mut c_void, size: usize, _ty: u32, protect: u32) -> *mut c_void {
     use pengvin_linux::mem::{Access, Owner, Place};
     let access = match protect {
@@ -40,6 +52,21 @@ pub unsafe fn VirtualAlloc(addr: *mut c_void, size: usize, _ty: u32, protect: u3
     }
 }
 
+#[cfg(windows)]
+pub unsafe fn VirtualProtect(addr: *mut c_void, size: usize, new: u32, old: *mut u32) -> i32 {
+    let mut previous = 0u32;
+    // SAFETY: the caller passes a mapped address and valid out-pointer (checked here).
+    let ok = unsafe {
+        windows_sys::Win32::System::Memory::VirtualProtect(addr, size, new, &mut previous)
+    };
+    if !old.is_null() {
+        // SAFETY: non-null out-pointer accepted by the caller's Win32 contract.
+        unsafe { *old = previous };
+    }
+    if ok != 0 { 1 } else { 0 }
+}
+
+#[cfg(unix)]
 pub unsafe fn VirtualProtect(addr: *mut c_void, size: usize, new: u32, old: *mut u32) -> i32 {
     let page = 0x1000usize;
     let start = (addr as usize) & !(page - 1);
@@ -58,10 +85,25 @@ pub unsafe fn VirtualProtect(addr: *mut c_void, size: usize, new: u32, old: *mut
     if rc == 0 { 1 } else { 0 }
 }
 
+#[cfg(windows)]
+pub unsafe fn FlushInstructionCache(process: *mut c_void, base: *const c_void, size: usize) -> i32 {
+    // SAFETY: forwarding the caller's Win32 arguments.
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(process, base, size)
+    }
+}
+
+#[cfg(unix)]
 pub unsafe fn FlushInstructionCache(_proc: *mut c_void, _base: *const c_void, _size: usize) -> i32 {
     1
 }
 
+#[cfg(windows)]
+pub unsafe fn GetCurrentProcess() -> *mut c_void {
+    (-1isize) as *mut c_void
+}
+
+#[cfg(unix)]
 pub unsafe fn GetCurrentProcess() -> *mut c_void {
     std::ptr::null_mut()
 }

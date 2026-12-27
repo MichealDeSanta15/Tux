@@ -1,5 +1,7 @@
 use std::fs::File;
+#[cfg(unix)]
 use std::io::Read as _;
+#[cfg(unix)]
 use std::os::fd::{FromRawFd as _, OwnedFd};
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +11,7 @@ const TOLD: usize = 8;
 const CYCLES: u64 = 0;
 const INSTRUCTIONS: u64 = 1;
 const USER_ONLY: u64 = 1 << 5 | 1 << 6;
+#[cfg(unix)]
 const CLOSE_ON_EXEC: libc::c_ulong = 8;
 
 #[repr(C)]
@@ -52,6 +55,7 @@ pub(super) struct Thread {
 }
 
 impl Counter {
+    #[cfg(unix)]
     fn open(thread: i32, config: u64) -> Option<Self> {
         let asked = Asked { size: size_of::<Asked>() as u32, config, flags: USER_ONLY, ..Asked::default() };
         let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, &asked, thread, -1, -1, CLOSE_ON_EXEC) };
@@ -59,20 +63,45 @@ impl Counter {
         Some(Self(unsafe { OwnedFd::from_raw_fd(fd) }.into()))
     }
 
+    #[cfg(not(unix))]
+    fn open(_thread: i32, _config: u64) -> Option<Self> {
+        // perf_event_open and /proc/<tid>/schedstat are Linux interfaces.
+        None
+    }
+
+    #[cfg(unix)]
     fn read(&self) -> Option<u64> {
         let mut value = [0; 8];
         (&self.0).read_exact(&mut value).ok()?;
         Some(u64::from_ne_bytes(value))
     }
+
+    #[cfg(not(unix))]
+    fn read(&self) -> Option<u64> {
+        None
+    }
 }
 
+#[cfg(unix)]
 fn ran(thread: i32) -> Option<Ran> {
     let text = std::fs::read_to_string(format!("/proc/self/task/{thread}/schedstat")).ok()?;
     let mut words = text.split_whitespace().map(str::parse);
     Some(Ran { ran_ns: words.next()?.ok()?, queued_ns: words.next()?.ok()? })
 }
 
+#[cfg(not(unix))]
+fn ran(_thread: i32) -> Option<Ran> {
+    None
+}
+
 impl Before {
+    #[cfg(not(unix))]
+    pub(super) fn now() -> Option<Self> {
+        // Per-thread CPU accounting comes from /proc on Linux.
+        None
+    }
+
+    #[cfg(unix)]
     pub(super) fn now() -> Option<Self> {
         let mut all: Vec<One> = std::fs::read_dir("/proc/self/task").ok()?.flatten()
             .filter_map(|thread| thread.file_name().to_str()?.parse().ok())

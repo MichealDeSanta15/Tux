@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
@@ -14,9 +15,15 @@ pub struct Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
+        #[cfg(unix)]
         // Release the open file description's flock immediately so a concurrent fork() in another
         // thread cannot briefly keep the lock alive until execve() closes O_CLOEXEC descriptors.
-        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+        unsafe {
+            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN)
+        };
+        // On Windows closing the file handle releases its LockFileEx lock.
+        #[cfg(windows)]
+        let _ = &self._file;
     }
 }
 
@@ -38,8 +45,14 @@ impl fmt::Display for Holder {
     }
 }
 
+#[cfg(unix)]
 fn try_exclusive(file: &File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+#[cfg(windows)]
+fn try_exclusive(file: &File) -> bool {
+    pengvin_win32::fs::try_lock_exclusive(file)
 }
 
 pub fn acquire(path: &Path, holder: &Holder, one: &str) -> Result<Lock, Failure> {

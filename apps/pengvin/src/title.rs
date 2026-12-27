@@ -1135,7 +1135,10 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
         line.push(' ');
         line.push_str(arg);
     }
+    #[cfg(unix)]
     pengvin_win32::crt::set_command_line(&line);
+    #[cfg(not(unix))]
+    let _ = &line;
     let route_run = plan.services.route;
     let mods = settings.title.mods.as_deref();
     pengvin_runtime::phone::ask_with(|heading, description, default, max| {
@@ -1461,6 +1464,7 @@ fn absent_title_dlls(imported: &[&str], mapped: &[&str], missing: &[&str]) -> Ve
     absent
 }
 
+#[cfg(unix)]
 fn stack_bounds() -> (usize, usize) {
     // SAFETY: reads this thread's own attributes into a zeroed struct, then frees them.
     unsafe {
@@ -1473,6 +1477,18 @@ fn stack_bounds() -> (usize, usize) {
         libc::pthread_attr_destroy(&mut attr);
         (addr as usize, addr as usize + size)
     }
+}
+
+#[cfg(windows)]
+fn stack_bounds() -> (usize, usize) {
+    // TEB.NtTib.StackLimit (`gs:[0x10]`) and StackBase (`gs:[0x8]`).
+    let (mut low, mut high): (usize, usize);
+    // SAFETY: reads the current thread's TEB stack bounds.
+    unsafe {
+        std::arch::asm!("mov {}, gs:[0x10]", out(reg) low, options(nostack, readonly, preserves_flags));
+        std::arch::asm!("mov {}, gs:[0x8]", out(reg) high, options(nostack, readonly, preserves_flags));
+    }
+    (low, high)
 }
 
 /// The title's own pause menu Exit Game: the clean shutdown its window's close button takes.

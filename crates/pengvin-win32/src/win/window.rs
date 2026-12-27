@@ -254,6 +254,12 @@ pub fn key_down(vk: u8) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000) != 0
 }
 
+/// A layered window frame shown above the title; the emulated user32 layered windows of the
+/// Linux side have no Windows counterpart yet.
+pub fn visible_layer() -> Option<(std::sync::Arc<pengvin_core::hud::LayeredFrame>, i32, i32)> {
+    None
+}
+
 pub fn pointer() -> Option<Pointer> {
     let hwnd = cached_title()?;
     let mut pt = POINT { x: 0, y: 0 };

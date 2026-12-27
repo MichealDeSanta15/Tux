@@ -167,8 +167,6 @@ pub(crate) fn copy_saved(source: &Path, run_id: &str, destination: &Path) -> Res
 }
 
 fn same_file(source: &Path, destination: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
     if let (Ok(source), Ok(destination)) = (
         std::fs::canonicalize(source),
         std::fs::canonicalize(destination),
@@ -180,7 +178,10 @@ fn same_file(source: &Path, destination: &Path) -> bool {
     else {
         return false;
     };
-    source.dev() == destination.dev() && source.ino() == destination.ino()
+    let (source, destination) = (crate::portable::identity(&source), crate::portable::identity(&destination));
+    // Windows identifies files by their canonical path above (its volume/index numbers are not
+    // stable across the safe standard library).
+    source.dev != 0 && source.dev == destination.dev && source.ino == destination.ino
 }
 
 fn persist(bytes: &[u8], destination: &Path) -> Result<(), String> {
@@ -194,10 +195,13 @@ fn persist(bytes: &[u8], destination: &Path) -> Result<(), String> {
         temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
         // The export is meant to be shared: readable like the old direct write, not owner-only.
-        use std::os::unix::fs::PermissionsExt;
-        temporary
-            .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temporary
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
         temporary.persist(destination).map_err(|error| error.error)?;
         Ok(())
     };

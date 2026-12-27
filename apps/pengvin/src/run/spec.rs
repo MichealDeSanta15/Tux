@@ -1,10 +1,16 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{PipeReader, PipeWriter, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::{PipeReader, PipeWriter};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+use crate::RawFd;
 
 use serde::Serialize;
 
@@ -61,25 +67,88 @@ pub struct Spec<H> {
 
 pub struct Prepared {
     pub command: Command,
-    pub files: Vec<OwnedFd>,
+    /// Files kept open for the child's lifetime (the handoff, a vkBasalt config).
+    pub files: Vec<File>,
     pub note: Option<&'static str>,
+    /// The parent's end of the run channel: an inherited pipe on Unix, the loopback listener the
+    /// child connects to on Windows.
+    #[cfg(unix)]
     pub channel: Option<(PipeReader, PipeWriter)>,
+    #[cfg(windows)]
+    pub channel: Option<std::net::TcpListener>,
 }
 
-fn memfd(bytes: &[u8]) -> Result<OwnedFd, Failure> {
+#[cfg(unix)]
+fn memfd(bytes: &[u8]) -> Result<File, Failure> {
     let fd = unsafe { libc::memfd_create(c"pengvin-handoff".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error()).at("memfd_create");
     }
     let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     file.write_all(bytes).at("the handoff")?;
-    Ok(file.into())
+    Ok(file)
 }
 
 impl<H: Serialize> Spec<H> {
     pub fn prepare(&self) -> Result<Prepared, Failure> {
         let bytes = serde_json::to_vec(&self.handoff).map_err(|error| Failure::Tool(format!("the handoff: {error}")))?;
-        let handoff = memfd(&bytes)?;
+        #[cfg(unix)]
+        {
+            self.prepare_unix(&bytes)
+        }
+        #[cfg(windows)]
+        {
+            self.prepare_windows(&bytes)
+        }
+    }
+
+    /// On Windows the handoff is a temporary file the child reads by path, and the channel is a
+    /// loopback TCP connection the child makes to a port this process listens on: extra pipe
+    /// handles cannot be passed on a command line the way inherited descriptors can.
+    #[cfg(windows)]
+    fn prepare_windows(&self, bytes: &[u8]) -> Result<Prepared, Failure> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "pengvin-handoff-{}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, bytes).at("the handoff")?;
+        let listener = if self.channel {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).at("a channel listener")?;
+            listener.set_nonblocking(true).at("a channel listener")?;
+            Some(listener)
+        } else {
+            None
+        };
+        let port = match &listener {
+            Some(listener) => listener.local_addr().at("a channel listener")?.port(),
+            None => 0,
+        };
+        if !self.exe.try_exists().at(self.exe.display())? {
+            return Err(Failure::Tool("Restart PengVIn because its executable is no longer available.".into()));
+        }
+        let mut command = Command::new(&self.exe);
+        command
+            .arg(self.command)
+            .arg("--handoff-fd")
+            .arg(path.to_string_lossy().as_ref());
+        if listener.is_some() {
+            command.arg("--channel-fd").arg(port.to_string());
+        }
+        if !self.tail.is_empty() {
+            command.arg("--").args(&self.tail);
+        }
+        clear_driver_env(&mut command);
+        command.envs(&self.env).stdin(Stdio::null());
+        let _ = &self.inherit;
+        Ok(Prepared { command, files: Vec::new(), note: None, channel: listener })
+    }
+
+    #[cfg(unix)]
+    fn prepare_unix(&self, bytes: &[u8]) -> Result<Prepared, Failure> {
+        let handoff = memfd(bytes)?;
         let channel = if self.channel { Some(std::io::pipe().at("a pipe")?) } else { None };
         let mut command = match &self.unit {
             Some(unit) => {

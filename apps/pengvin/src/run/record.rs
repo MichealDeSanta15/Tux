@@ -566,6 +566,6 @@ pub fn link(target: &Path, name: &str) {
     let link = dir.join(name);
     let _ = std::fs::remove_file(&link);
     if let Some(file) = target.file_name() {
-        let _ = std::os::unix::fs::symlink(file, link);
+        let _ = crate::portable::symlink_file(Path::new(file), &link);
     }
 }

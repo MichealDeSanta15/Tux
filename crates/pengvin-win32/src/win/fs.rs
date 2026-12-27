@@ -202,6 +202,10 @@ pub fn drive_root(letter: char) -> Option<PathBuf> {
         .cloned()
 }
 
+/// The HLE file layer registers its failed-read look here; native Windows reads do not report
+/// through this path yet.
+pub fn on_failed_read(_look: fn(&FailedRead<'_>) -> bool) {}
+
 /// A mod file watcher's view of one read that failed (for diagnostics parity with Linux).
 pub struct FailedRead<'a> {
     pub file: &'a File,

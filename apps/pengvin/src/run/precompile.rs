@@ -352,7 +352,7 @@ fn launched(
             }
             _ if launches >= LAUNCHES => break Passed::Failed,
             Some(Message::Checkpoint) => {}
-            _ if beside && ran.exit == child::Exit::Signal(libc::SIGKILL) => break Passed::Failed,
+            _ if beside && ran.exit == child::Exit::Signal(crate::portable::KILL_SIGNAL) => break Passed::Failed,
             _ => {
                 reporter.note(&format!(
                     "shaders: the precompile step died (exit {}); it goes on without what it was compiling",

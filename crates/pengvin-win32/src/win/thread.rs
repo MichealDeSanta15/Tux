@@ -585,6 +585,10 @@ pub extern "win64" fn ExitThread(code: u32) -> ! {
     unsafe { pengvin_win32_thread_exit(frame, code) }
 }
 
+/// Called when a title thread's entry returned through an emulated `ExitThread`; native Windows
+/// threads end on their own.
+pub fn retire_current_thread(_code: u32) {}
+
 /// Runs `f`, catching [`ExitThread`] with the exit code the thread asked for.
 pub fn run_catching_exit<F, T>(f: F) -> Result<T, u32>
 where

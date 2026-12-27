@@ -1,6 +1,7 @@
 mod bench;
 pub mod bus;
 pub mod channel;
+#[cfg_attr(windows, path = "child_win.rs")]
 pub mod child;
 pub mod clock;
 pub mod console;
@@ -23,7 +24,7 @@ pub(crate) mod spec;
 mod vkbasalt;
 
 use std::fs::File;
-use std::os::fd::RawFd;
+use crate::RawFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 

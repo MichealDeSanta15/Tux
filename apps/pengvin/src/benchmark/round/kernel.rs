@@ -1,4 +1,5 @@
 use std::io::Read as _;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -71,6 +72,13 @@ impl Since {
         }).collect())
     }
 
+    #[cfg(not(unix))]
+    fn ring(&self) -> Option<Vec<(Option<f64>, String)>> {
+        // The kernel ring buffer (/dev/kmsg) is a Linux interface.
+        None
+    }
+
+    #[cfg(unix)]
     fn ring(&self) -> Option<Vec<(Option<f64>, String)>> {
         if self.up < 0.0 {
             return None;

@@ -2,6 +2,7 @@ use std::ffi::{CStr, CString};
 use pengvin_core::config::en;
 use std::fs::File;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -226,6 +227,12 @@ fn same(a: &Path, b: &Path) -> bool {
     real(a) == real(b)
 }
 
+#[cfg(not(unix))]
+fn load_failure(_driver: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
 fn load_failure(driver: &Path) -> Option<String> {
     let path = CString::new(driver.as_os_str().as_bytes()).ok()?;
     let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };

@@ -1,6 +1,9 @@
 use std::fs;
 use std::io::Write;
-use std::os::fd::{AsRawFd, RawFd};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+use crate::RawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -379,14 +382,21 @@ impl HostState {
     }
 }
 
+#[cfg(unix)]
+type BenchmarkAck = UnixStream;
+#[cfg(windows)]
+type BenchmarkAck = std::net::TcpStream;
+
 struct BenchmarkLink {
     path: PathBuf,
     origin_ns: u64,
-    ack: UnixStream,
+    ack: BenchmarkAck,
+    #[cfg(unix)]
     child_ack: UnixStream,
 }
 
 impl BenchmarkLink {
+    #[cfg(unix)]
     fn open(path: PathBuf) -> Result<Self, Failure> {
         let (ack, child_ack) = UnixStream::pair().at("benchmark acknowledgement socket")?;
         Ok(Self {
@@ -397,16 +407,26 @@ impl BenchmarkLink {
         })
     }
 
+    #[cfg(windows)]
+    fn open(_path: PathBuf) -> Result<Self, Failure> {
+        Err(Failure::Tool("benchmark sessions are not available on Windows yet".into()))
+    }
+
     fn wire(&self, title: &mut Spec<TitleHandoff>, presentation: ResultsPresentation, interactive: bool) {
-        let ack_fd = self.child_ack.as_raw_fd();
-        title.inherit.push(ack_fd);
-        title.handoff.benchmark = Some(TitleBenchmark {
-            boot_limit: None,
-            origin_ns: self.origin_ns,
-            ack_fd,
-            presentation,
-            interactive,
-        });
+        #[cfg(unix)]
+        {
+            let ack_fd = self.child_ack.as_raw_fd();
+            title.inherit.push(ack_fd);
+            title.handoff.benchmark = Some(TitleBenchmark {
+                boot_limit: None,
+                origin_ns: self.origin_ns,
+                ack_fd,
+                presentation,
+                interactive,
+            });
+        }
+        #[cfg(windows)]
+        let _ = (presentation, interactive);
         title.handoff.settings.dev.script.benchmark_session = Some(Place::new(&self.path));
     }
 

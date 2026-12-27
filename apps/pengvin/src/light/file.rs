@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -84,10 +85,11 @@ fn encode(clip: &mut Capture) -> Result<Vec<u8>> {
 
 pub(super) fn open(path: &Path) -> Result<Capture> {
     let mut bytes = Vec::new();
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    let file = options.open(path)?;
     ensure!(file.metadata()?.is_file(), "Expected a capture file");
     file.take((MANUAL + 1) as u64).read_to_end(&mut bytes)?;
     ensure!(

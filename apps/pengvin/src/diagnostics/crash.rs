@@ -8,8 +8,7 @@ mod walk;
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::os::fd::RawFd;
-use std::os::unix::fs::FileExt;
+use crate::RawFd;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -143,7 +142,7 @@ fn remembered(panic: &Panicked) -> String {
 }
 
 fn aborted(host: &Host, event: &Reported) -> Option<Panicked> {
-    let abort = event.source == external::Source::Signal && event.signal == libc::SIGABRT;
+    let abort = event.source == external::Source::Signal && event.signal == crate::portable::ABORT_SIGNAL;
     let led = |panic: &Panicked| {
         panic.tid == event.tid && panic.at <= event.at && event.at - panic.at <= RELATED_WITHIN
     };
@@ -152,7 +151,7 @@ fn aborted(host: &Host, event: &Reported) -> Option<Panicked> {
 
 fn closes(primary: &Captured, event: &Reported) -> bool {
     event.source == external::Source::Signal
-        && event.signal == libc::SIGABRT
+        && event.signal == crate::portable::ABORT_SIGNAL
         && primary.event.as_ref().is_some_and(|before| {
             before.source == external::Source::Exception && before.tid == event.tid
         })
@@ -718,7 +717,7 @@ impl Collector {
         let read = state
             .limits
             .as_ref()
-            .and_then(|file| file.read_at(&mut text, 0).ok())
+            .and_then(|file| crate::portable::read_at(file, &mut text, 0).ok())
             .unwrap_or(0);
         let kills = String::from_utf8_lossy(&text[..read])
             .lines()
@@ -819,7 +818,8 @@ impl Collector {
     fn unwound(&self, state: &State, ended: &Ended) -> Option<Captured> {
         let explained = ended.requested || ended.gpu || ended.oom || state.oom_kills > 0;
         let failed =
-            ended.code.is_some_and(|code| code != 0) || ended.signal == Some(libc::SIGABRT);
+            ended.code.is_some_and(|code| code != 0)
+                || ended.signal == Some(crate::portable::ABORT_SIGNAL);
         if explained || !failed {
             return None;
         }

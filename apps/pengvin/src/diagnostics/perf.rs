@@ -4,7 +4,9 @@ mod system;
 mod trend;
 
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use crate::RawFd;
 
 use pengvin_core::diagnostics::perf::shared::{self, Gauge, Record, Shared};
 use pengvin_core::diagnostics::perf::{Incident, Performance, Progress, Stall, Subsystem};
@@ -24,6 +26,12 @@ pub struct Hang {
     pub ms: u32,
 }
 
+#[cfg(not(unix))]
+pub fn attach(_fd: RawFd) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "performance recording is not available on Windows yet"))
+}
+
+#[cfg(unix)]
 pub fn attach(fd: RawFd) -> io::Result<()> {
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     pengvin_core::diagnostics::perf::title::attach(fd)
@@ -71,7 +79,15 @@ impl Collector {
     }
 
     pub fn fd(&self) -> RawFd {
-        self.shared.fd().as_raw_fd()
+        #[cfg(unix)]
+        {
+            self.shared.fd().as_raw_fd()
+        }
+        // The shared recording's descriptor is only used to hand it to a child process on Unix.
+        #[cfg(not(unix))]
+        {
+            -1
+        }
     }
 
     pub fn watch(&mut self, pid: u32) {

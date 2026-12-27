@@ -1,6 +1,7 @@
 //! What stands between an NVIDIA card and NVK sharing the title's memory with it.
 
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -70,10 +71,19 @@ fn module(sysfs: &Path, dev: &Path) -> Module {
     let Some(file) = render_node(sysfs, dev) else {
         return Module::Unreadable;
     };
-    match pengvin_linux::drm::nouveau_place_version(file.as_raw_fd()) {
-        Ok(_) => Module::Older,
-        Err(libc::EINVAL) => Module::Standard,
-        Err(_) => Module::Unreadable,
+    #[cfg(unix)]
+    {
+        match pengvin_linux::drm::nouveau_place_version(file.as_raw_fd()) {
+            Ok(_) => Module::Older,
+            Err(libc::EINVAL) => Module::Standard,
+            Err(_) => Module::Unreadable,
+        }
+    }
+    // On Windows the DRM render-node ioctls do not exist.
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Module::Standard
     }
 }
 
@@ -84,10 +94,18 @@ fn render_node(sysfs: &Path, dev: &Path) -> Option<File> {
 }
 
 pub fn lost_work(gpu: &Gpu) -> bool {
-    gpu.vendor == NVIDIA
-        && render_node(&gpu.sysfs, Path::new("/dev/dri"))
-            .and_then(|card| pengvin_linux::drm::nouveau_lost_channels(card.as_raw_fd()))
-            .is_some_and(|channels| channels > 0)
+    #[cfg(not(unix))]
+    {
+        let _ = gpu;
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        gpu.vendor == NVIDIA
+            && render_node(&gpu.sysfs, Path::new("/dev/dri"))
+                .and_then(|card| pengvin_linux::drm::nouveau_lost_channels(card.as_raw_fd()))
+                .is_some_and(|channels| channels > 0)
+    }
 }
 
 /// The kernel driver a card runs, or should run, as the switch names it.

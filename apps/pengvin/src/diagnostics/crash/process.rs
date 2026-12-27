@@ -1,5 +1,4 @@
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -81,6 +80,14 @@ pub fn alive(pid: i32, born: Option<u64>) -> bool {
     })
 }
 
+#[cfg(not(unix))]
+fn tasks(pid: i32) -> Vec<i32> {
+    // The task list comes from /proc on Linux; the Windows crash reader uses the host's thread
+    // list when it is wired.
+    vec![pid]
+}
+
+#[cfg(unix)]
 fn tasks(pid: i32) -> Vec<i32> {
     let mut tids: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
         .into_iter()
@@ -91,6 +98,13 @@ fn tasks(pid: i32) -> Vec<i32> {
     tids
 }
 
+#[cfg(not(unix))]
+pub fn read(_pid: i32, _from: u64, _len: u64) -> Vec<u8> {
+    // process_vm_readv and /proc/<pid>/mem are Linux interfaces.
+    Vec::new()
+}
+
+#[cfg(unix)]
 pub fn read(pid: i32, from: u64, len: u64) -> Vec<u8> {
     let mut out = vec![0u8; len as usize];
     let mut remote = Vec::new();
@@ -132,15 +146,19 @@ pub fn read(pid: i32, from: u64, len: u64) -> Vec<u8> {
 pub struct Memory(File);
 
 impl Memory {
+    #[cfg(unix)]
     pub fn of(pid: i32) -> Option<Self> {
         File::open(format!("/proc/{pid}/mem")).ok().map(Self)
     }
 
+    #[cfg(not(unix))]
+    pub fn of(_pid: i32) -> Option<Self> {
+        None
+    }
+
     fn bytes<const N: usize>(&self, at: u64, offset: u64) -> Option<[u8; N]> {
         let mut bytes = [0u8; N];
-        self.0
-            .read_exact_at(&mut bytes, at.wrapping_add(offset))
-            .ok()?;
+        crate::portable::read_exact_at(&self.0, &mut bytes, at.wrapping_add(offset)).ok()?;
         Some(bytes)
     }
 

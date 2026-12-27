@@ -58,14 +58,9 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 /// Local `MM/DD/YY` and `HH:MM` of `saved`.
 fn local(saved: i64) -> Option<(String, u32, u32)> {
-    let t = saved as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are to locals.
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
-    let date = format!("{:02}/{:02}/{:02}", tm.tm_mon + 1, tm.tm_mday, tm.tm_year % 100);
-    Some((date, tm.tm_hour as u32, tm.tm_min as u32))
+    let tm = crate::portable::local_time(saved)?;
+    let date = format!("{:02}/{:02}/{:02}", tm.month, tm.day, tm.year % 100);
+    Some((date, tm.hour, tm.minute))
 }
 
 /// The player's name for the save shown as `label`, `date`, `time`, with the title's progress kept.

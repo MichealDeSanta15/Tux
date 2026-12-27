@@ -39,7 +39,16 @@ impl Sampler {
     pub fn watch(&mut self, pid: u32) {
         *self = Self {
             pid: Some(pid),
-            ticks: unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64,
+            ticks: {
+                #[cfg(unix)]
+                {
+                    (unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).max(1) as u64
+                }
+                #[cfg(not(unix))]
+                {
+                    100
+                }
+            },
             ..Self::default()
         };
     }

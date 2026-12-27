@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 const FILE_MAGIC: &[u8; 4] = b"CDVN";
@@ -69,7 +68,7 @@ fn records(bin: &File) -> io::Result<Vec<(Key, u64, u32)>> {
     let mut at = HEADER as u64;
     let mut record = [0; HEADER];
     while at + HEADER as u64 <= len {
-        bin.read_exact_at(&mut record, at)?;
+        crate::portable::read_exact_at(bin, &mut record, at)?;
         let size = word(&record, 28);
         let end = at + HEADER as u64 + u64::from(size);
         if word(&record, 0) != RECORD_MAGIC || end > len {
@@ -98,7 +97,7 @@ fn prepare(toc: &Path) -> io::Result<Ready> {
     let old = std::fs::read(toc)?;
     let bin = File::options().read(true).write(true).open(toc.with_extension("bin"))?;
     let mut header = [0; HEADER];
-    bin.read_exact_at(&mut header, 0)?;
+    crate::portable::read_exact_at(&bin, &mut header, 0)?;
     if old.len() < HEADER
         || old[..4] != header[..4]
         || old[8..HEADER] != header[8..]
@@ -160,7 +159,7 @@ pub fn widen(cache: &Path) -> io::Result<Option<Widened>> {
         .collect::<io::Result<Vec<_>>>()?;
     let mut widened = Widened { files: ready.len(), ..Widened::default() };
     for Ready { bin, header, toc, index, shaders, recovered } in ready {
-        bin.write_all_at(&header, 0)?;
+        crate::portable::write_all_at(&bin, &header, 0)?;
         bin.sync_all()?;
         index.persist(toc)?;
         widened.shaders += shaders;

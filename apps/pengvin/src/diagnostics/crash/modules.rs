@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -27,35 +25,27 @@ impl File {
     fn open(mapped: &Path, path: &Path) -> Option<Arc<Self>> {
         static OPENED: Mutex<Option<HashMap<(u64, u64, i64, u64), Option<Arc<File>>>>> =
             Mutex::new(None);
-        let file = std::fs::File::open(mapped)
+        let mut file = std::fs::File::open(mapped)
             .or_else(|_| std::fs::File::open(path))
             .ok()?;
         let meta = file.metadata().ok()?;
-        let key = (meta.dev(), meta.ino(), meta.mtime(), meta.len());
+        let id = crate::portable::identity(&meta);
+        let key = (id.dev, id.ino, id.mtime, meta.len());
         let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
         opened
             .get_or_insert_with(HashMap::new)
             .entry(key)
             .or_insert_with(|| {
                 let len = usize::try_from(meta.len()).ok().filter(|&len| len > 0)?;
-                let map = unsafe {
-                    libc::mmap(
-                        std::ptr::null_mut(),
-                        len,
-                        libc::PROT_READ,
-                        libc::MAP_PRIVATE,
-                        file.as_raw_fd(),
-                        0,
-                    )
-                };
-                if map == libc::MAP_FAILED {
+                // The image's bytes live for the process (the map is never released, as before).
+                use std::io::Read as _;
+                let mut bytes = Vec::with_capacity(len);
+                file.read_to_end(&mut bytes).ok()?;
+                if bytes.len() != len {
                     return None;
                 }
-                let data: &'static [u8] = unsafe { std::slice::from_raw_parts(map.cast(), len) };
-                let Some(loads) = symbols::loads(data) else {
-                    unsafe { libc::munmap(map, len) };
-                    return None;
-                };
+                let data: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+                let loads = symbols::loads(data)?;
                 let build_id = object::File::parse(data)
                     .ok()
                     .and_then(|file| file.build_id().ok().flatten().map(<[u8]>::to_vec))

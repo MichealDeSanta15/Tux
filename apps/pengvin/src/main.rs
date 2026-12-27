@@ -27,6 +27,7 @@ mod openxbl;
 mod pengvin_menu;
 mod playtime;
 mod policy;
+mod portable;
 #[cfg(feature = "launcher")]
 mod priority;
 #[cfg(feature = "profiling")]
@@ -50,7 +51,11 @@ mod tree_lod;
 mod vignette;
 mod world_markers;
 
-use std::os::fd::RawFd;
+#[cfg(unix)]
+pub type RawFd = std::os::fd::RawFd;
+/// On Windows a descriptor argument names a loopback port or a file path instead (see `run::spec`).
+#[cfg(windows)]
+pub type RawFd = i32;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -186,18 +191,18 @@ Exit codes: 10 a tool failed, 12 missing requirement, 14 another update holds th
     #[command(hide = true)]
     Title {
         #[arg(long)]
-        handoff_fd: RawFd,
+        handoff_fd: String,
         #[arg(long)]
-        channel_fd: RawFd,
+        channel_fd: String,
         #[arg(last = true)]
         title_args: Vec<String>,
     },
     #[command(hide = true)]
     Step {
         #[arg(long)]
-        handoff_fd: RawFd,
+        handoff_fd: String,
         #[arg(long)]
-        channel_fd: RawFd,
+        channel_fd: String,
     },
 }
 
@@ -273,7 +278,7 @@ fn main() -> ExitCode {
             "pengvin: the title's address space could not be held in this process; not running with memory the card driver could map over"
         );
         if let Command::Title { channel_fd, .. } = Cli::parse().command {
-            let _ = CHANNEL.set(run::channel::Channel::adopt(channel_fd));
+            let _ = CHANNEL.set(run::channel::Channel::adopt(&channel_fd));
             refused(&why.to_string());
         }
         return ExitCode::FAILURE;
@@ -492,8 +497,8 @@ fn dispatch(command: Command) -> Result<ExitCode> {
         Command::LibExports { lib, list } => inspect::lib_exports(&lib, list)?,
         Command::Input => input::run()?,
         Command::Title { handoff_fd, channel_fd, title_args } => {
-            let handoff: run::TitleHandoff = run::channel::handoff(handoff_fd).map_err(anyhow::Error::msg)?;
-            let _ = CHANNEL.set(run::channel::Channel::adopt(channel_fd));
+            let handoff: run::TitleHandoff = run::channel::handoff(&handoff_fd).map_err(anyhow::Error::msg)?;
+            let _ = CHANNEL.set(run::channel::Channel::adopt(&channel_fd));
             if let Some(diagnostics) = handoff.diagnostics {
                 diagnostics.install();
             }
@@ -616,14 +621,14 @@ fn dispatch(command: Command) -> Result<ExitCode> {
             channel_fd,
         } => {
             let mut handoff: run::precompile::StepHandoff =
-                run::channel::handoff(handoff_fd).map_err(anyhow::Error::msg)?;
+                run::channel::handoff(&handoff_fd).map_err(anyhow::Error::msg)?;
             if let Some(inputs) = handoff.instruments.take() {
                 let start = std::time::Instant::now();
                 pengvin_core::measurement::instruments::install(inputs, move || {
                     start.elapsed().as_micros() as u64
                 });
             }
-            let channel = run::channel::Channel::adopt(channel_fd);
+            let channel = run::channel::Channel::adopt(&channel_fd);
             settings::install(&handoff.settings, &handoff.decided);
             pengvin_linux::net::isolate_loopback_only().map_err(anyhow::Error::msg)?;
             crate::logging::start_writer();

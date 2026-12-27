@@ -50,6 +50,14 @@ impl TebPeb {
         let prev = unsafe { swap_teb_stack(stack_low, stack_high) };
         Ok(Self { prev: Cell::new(prev) })
     }
+
+    /// This thread's real TEB (`gs:[0x30]`).
+    pub fn teb_base(&self) -> *mut u8 {
+        let base: usize;
+        // SAFETY: every Windows thread has a TEB at GS; offset 0x30 is its self-pointer.
+        unsafe { std::arch::asm!("mov {}, gs:[0x30]", out(reg) base, options(nostack, readonly, preserves_flags)) };
+        base as *mut u8
+    }
 }
 
 impl Drop for TebPeb {
