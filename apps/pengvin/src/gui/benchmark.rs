@@ -246,7 +246,7 @@ pub(super) fn run(config: Option<&Path>, profile: Option<&str>, mode: crate::ben
 
 pub(super) fn when(modified: SystemTime) -> String {
     let seconds = modified.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
-    crate::run::clock::journal(seconds as libc::time_t)
+    crate::run::clock::journal(seconds as i64)
 }
 
 /// The newest finished run, and the best average at its output and upscaler, as (fps, low, when, setup) and

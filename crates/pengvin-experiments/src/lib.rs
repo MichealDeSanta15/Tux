@@ -2,11 +2,28 @@ use pengvin_core::bench_stats;
 use pengvin_core::mesa::{Driver, part_for};
 mod cache;
 mod compiler;
+#[cfg(unix)]
 mod confinement;
+/// Windows has no Landlock: experiments run without the filesystem confinement.
+#[cfg(not(unix))]
+mod confinement {
+    pub fn restrict(_root: &std::path::Path) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+#[cfg_attr(not(unix), path = "display_win.rs")]
 mod display;
 mod evidence;
 mod executor;
+#[cfg(unix)]
 mod filter;
+/// Windows has no seccomp filter: the sandboxed child runs unfiltered.
+#[cfg(not(unix))]
+mod filter {
+    pub fn install(_cmd: &mut tokio::process::Command, _benchmark: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
 mod hardware;
 mod host;
 mod mesa;

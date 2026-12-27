@@ -3781,13 +3781,7 @@ fn assemble(ui: AppWindow, preferences: Preferences, config: Option<PathBuf>, pr
 
 /// Today's local date as year, month, day.
 pub fn local_date() -> (i32, u32, u32) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as libc::time_t);
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: localtime_r fills `tm` from a valid time.
-    unsafe { libc::localtime_r(&now, &mut tm) };
-    (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32)
+    crate::portable::local_time(crate::portable::now()).map_or((1970, 1, 1), |tm| (tm.year, tm.month, tm.day))
 }
 
 /// Checks for available updates, falling back to local history when an automatic startup refresh fails offline.
@@ -3807,32 +3801,45 @@ fn check_available(
 }
 
 fn open_next(mut next: std::process::Command, exe: &Path) -> std::io::Result<()> {
-    use std::io::Read;
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
-    if !exe.parent().is_some_and(|dir| dir.join("source").is_dir()) {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        if !exe.parent().is_some_and(|dir| dir.join("source").is_dir()) {
+            next.spawn()?;
+            return Ok(());
+        }
+        let (mut receiver, sender) = UnixStream::pair()?;
+        receiver.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+        let mut child = next.arg("--report-opened").stdin(OwnedFd::from(sender)).spawn()?;
+        drop(next);
+        let mut byte = [0];
+        let ready = receiver.read_exact(&mut byte);
+        if ready.is_ok() && byte == [1] {
+            return Ok(());
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        ready.and(Err(std::io::Error::other("The launcher didn't confirm startup.")))
+    }
+    // The confirmation socket is a Unix mechanism; on Windows the next launcher is simply started.
+    #[cfg(not(unix))]
+    {
+        let _ = exe;
         next.spawn()?;
-        return Ok(());
+        Ok(())
     }
-    let (mut receiver, sender) = UnixStream::pair()?;
-    receiver.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
-    let mut child = next.arg("--report-opened").stdin(OwnedFd::from(sender)).spawn()?;
-    drop(next);
-    let mut byte = [0];
-    let ready = receiver.read_exact(&mut byte);
-    if ready.is_ok() && byte == [1] {
-        return Ok(());
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    ready.and(Err(std::io::Error::other("The launcher didn’t confirm startup.")))
 }
 
 fn report_opened() {
-    use std::io::Write;
-    use std::os::fd::AsFd;
-    if let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() {
-        let _ = std::fs::File::from(fd).write_all(&[1]);
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        if let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() {
+            let _ = std::fs::File::from(fd).write_all(&[1]);
+        }
     }
 }
 

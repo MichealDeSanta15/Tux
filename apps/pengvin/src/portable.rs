@@ -73,6 +73,96 @@ pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<
     }
 }
 
+/// Starts `command` in a new process group so its whole tree can be signalled later.
+pub fn new_process_group(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+}
+
+/// Sends a termination request to process `pid` and everything it started.
+pub fn stop_process_tree(pid: u32, force: bool) {
+    #[cfg(unix)]
+    {
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: a process group id and a signal number, no pointers.
+        unsafe { libc::kill(-(pid as i32), signal) };
+    }
+    #[cfg(windows)]
+    {
+        // TerminateProcess has no graceful request: the tree is ended at once either way.
+        let _ = force;
+        use std::process::{Command, Stdio};
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Takes an exclusive lock on `file`, waiting for it when `wait` is set; whether it was taken.
+pub fn lock_file(file: &File, wait: bool) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        let mut flags = libc::LOCK_EX;
+        if !wait {
+            flags |= libc::LOCK_NB;
+        }
+        // SAFETY: a live descriptor and plain flock flags.
+        unsafe { libc::flock(file.as_raw_fd(), flags) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        if !wait {
+            return pengvin_win32::fs::try_lock_exclusive(file);
+        }
+        loop {
+            if pengvin_win32::fs::try_lock_exclusive(file) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+/// Releases a lock taken by [`lock_file`]. On Windows closing the handle releases it.
+pub fn unlock_file(file: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a live descriptor and plain flock flags.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    }
+    #[cfg(windows)]
+    {
+        let _ = file;
+    }
+}
+
+/// The numeric user id (0 on Windows, which has SIDs instead).
+pub fn user_id() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid has no preconditions.
+        unsafe { libc::getuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
 /// Creates a directory symlink at `link` pointing to `target`.
 pub fn symlink_dir(target: &std::path::Path, link: &std::path::Path) -> io::Result<()> {
     #[cfg(unix)]

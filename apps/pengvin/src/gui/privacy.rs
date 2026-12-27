@@ -59,7 +59,7 @@ impl Read {
 /// When something happened, in English for the window to translate: today and yesterday with the time it also
 /// returns in place of {time}; an earlier day as its date and time, which need no translating.
 pub(super) fn stamp(at: u64) -> (String, String) {
-    let at = at as libc::time_t;
+    let at = at as i64;
     let now = clock::now();
     let day = clock::date(at);
     let time = clock::journal(at)
@@ -82,7 +82,7 @@ pub(super) fn stamped(at: u64) -> String {
 }
 
 pub(super) fn day(at: u64) -> String {
-    let at = at as libc::time_t;
+    let at = at as i64;
     let now = clock::now();
     let day = clock::date(at);
     if day == clock::date(now) {

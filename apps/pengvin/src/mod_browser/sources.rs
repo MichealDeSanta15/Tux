@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
@@ -859,6 +858,10 @@ pub(super) fn clear_interrupted_git(checkout: &Path) {
 
 /// Waits briefly until no process remains in `group` (`-pgid`) so lock cleanup doesn't race with
 /// dying descendants (`git-remote-http`, lazy blob `git fetch`).
+#[cfg(not(unix))]
+fn wait_group_gone(_group: i32, _limit: Duration) {}
+
+#[cfg(unix)]
 fn wait_group_gone(group: i32, limit: Duration) {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
@@ -873,6 +876,17 @@ fn wait_group_gone(group: i32, limit: Duration) {
 
 /// Stops `child` and every process it started (git runs `git-remote-http`, which holds the
 /// connection): first asking, so git removes its lock files, then by force.
+#[cfg(not(unix))]
+pub(super) fn stop_group(child: &mut Child) {
+    // Windows has no group signals: end the child and its tree at once.
+    let _ = child.kill();
+    if let Ok(pid) = u32::try_from(child.id()) {
+        crate::portable::stop_process_tree(pid, true);
+    }
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
 pub(super) fn stop_group(child: &mut Child) {
     let Ok(group) = i32::try_from(child.id()).map(|pid| -pid) else {
         let _ = child.kill();
@@ -896,12 +910,27 @@ pub(super) fn stop_group(child: &mut Child) {
 /// Tracks an active fetch process group in [`ACTIVE_PGIDS`] and runs a tiny async-signal-safe
 /// pipe watchdog child so that even if PengVIn is `SIGKILL`ed or crashes, the entire git process
 /// group (including `git-remote-http` and lazy-blob child fetches) is terminated immediately.
+/// On Windows there is no fork: the watchdog is a no-op and `stop_group` ends the tree directly.
+#[cfg(not(unix))]
+pub(super) struct GroupWatchdog;
+
+#[cfg(not(unix))]
+impl GroupWatchdog {
+    pub(super) fn start(_pgid: i32) -> Self {
+        Self
+    }
+
+    pub(super) fn finish(&mut self) {}
+}
+
+#[cfg(unix)]
 pub(super) struct GroupWatchdog {
     pgid: i32,
     /// `(watchdog_pid, write_fd)` while armed; cleared once disarmed and reaped.
     watchdog: Option<(libc::pid_t, i32)>,
 }
 
+#[cfg(unix)]
 impl GroupWatchdog {
     pub(super) fn start(pgid: i32) -> Self {
         if let Ok(mut active) = ACTIVE_PGIDS.lock() {
@@ -1008,6 +1037,7 @@ impl GroupWatchdog {
     }
 }
 
+#[cfg(unix)]
 impl Drop for GroupWatchdog {
     fn drop(&mut self) {
         self.finish();
@@ -1016,6 +1046,17 @@ impl Drop for GroupWatchdog {
 
 /// Terminates every currently active bounded git fetch process group (used on final launcher exit
 /// so no `git-remote-http` descendants outlive the launcher).
+#[cfg(not(unix))]
+pub(crate) fn shutdown_fetches() {
+    let pids: Vec<i32> = ACTIVE_PGIDS.lock().map(|g| g.clone()).unwrap_or_default();
+    for pid in pids {
+        if let Ok(pid) = u32::try_from(pid) {
+            crate::portable::stop_process_tree(pid, true);
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(crate) fn shutdown_fetches() {
     let pgids: Vec<i32> = ACTIVE_PGIDS.lock().map(|g| g.clone()).unwrap_or_default();
     if pgids.is_empty() {
@@ -1145,23 +1186,27 @@ pub(super) fn fetch_streamed(
     if use_gh_credential {
         cmd.args(["-c", "credential.helper=!gh auth git-credential"]);
     }
-    let parent_pid = std::process::id();
-    // SAFETY: `pre_exec` runs between `fork` and `exec` and calls only async-signal-safe libc
-    // syscalls (`prctl`, `getppid`, `raise`). `PR_SET_PDEATHSIG` asks the kernel to signal the
-    // direct `git` child on parent death, complementing `GroupWatchdog` (which signals the whole
-    // process group including `git-remote-http` descendants).
-    unsafe {
-        cmd.pre_exec(move || {
-            let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            if libc::getppid() as u32 != parent_pid {
-                libc::raise(libc::SIGTERM);
-            }
-            Ok(())
-        });
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent_pid = std::process::id();
+        // SAFETY: `pre_exec` runs between `fork` and `exec` and calls only async-signal-safe libc
+        // syscalls (`prctl`, `getppid`, `raise`). `PR_SET_PDEATHSIG` asks the kernel to signal the
+        // direct `git` child on parent death, complementing `GroupWatchdog` (which signals the whole
+        // process group including `git-remote-http` descendants).
+        unsafe {
+            cmd.pre_exec(move || {
+                let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() as u32 != parent_pid {
+                    libc::raise(libc::SIGTERM);
+                }
+                Ok(())
+            });
+        }
     }
+    crate::portable::new_process_group(&mut cmd);
     let mut child = cmd
         .args(args)
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

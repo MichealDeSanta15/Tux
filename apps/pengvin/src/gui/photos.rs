@@ -89,7 +89,7 @@ fn phone_taken(path: &Path) -> Option<String> {
         return None;
     }
     let time = u64::from_le_bytes(head[32..].try_into().ok()?);
-    Some(crate::run::clock::journal(libc::time_t::try_from(time).ok()?))
+    Some(crate::run::clock::journal(i64::try_from(time).ok()?))
 }
 
 /// The phone photos under `saves`, which holds one folder per title with its `storage` in it.

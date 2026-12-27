@@ -7,7 +7,6 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -95,9 +94,13 @@ async fn releases(refresh: bool) -> Vec<(PathBuf, String)> {
         return Vec::new();
     };
     let mut fields = output.stdout.split(|&byte| byte == 0);
-    let repo = Path::new(std::ffi::OsStr::from_bytes(
-        fields.next().unwrap_or_default(),
-    ));
+    let raw_repo = fields.next().unwrap_or_default();
+    #[cfg(unix)]
+    let repo = Path::new(std::ffi::OsStr::from_bytes(raw_repo));
+    #[cfg(not(unix))]
+    let repo_text = String::from_utf8_lossy(raw_repo);
+    #[cfg(not(unix))]
+    let repo = Path::new(repo_text.as_ref());
     if !output.status.success() || !repo.is_absolute() {
         return Vec::new();
     }
@@ -447,7 +450,6 @@ pub fn preview(delta: &Delta, bytes: &[u8]) -> Result<String> {
 
 pub fn verify(folder: &Path, expected: &str) -> Result<()> {
     use sha1::{Digest, Sha1};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let mut dirs = vec![folder.to_owned()];
     let mut files = std::collections::BTreeMap::new();
     while let Some(dir) = dirs.pop() {
@@ -467,8 +469,16 @@ pub fn verify(folder: &Path, expected: &str) -> Result<()> {
             }
             ensure!(kind.is_file(), "invalid snapshot entry");
             let meta = entry.metadata()?;
-            ensure!(meta.nlink() == 1, "invalid source file");
-            let mode = if meta.permissions().mode() & 0o100 != 0 {
+            ensure!(storage::link_count(&meta) == 1, "invalid source file");
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o100 != 0
+            };
+            // Windows has no executable permission bit on files; an `.exe` stands in for one.
+            #[cfg(not(unix))]
+            let executable = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+            let mode = if executable {
                 "100755"
             } else {
                 "100644"

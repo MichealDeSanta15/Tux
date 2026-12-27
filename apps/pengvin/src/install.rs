@@ -1,13 +1,9 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Seek};
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pengvin_core::paths;
-use rustix::fs::{self as at, AtFlags, Dir, FileType, Mode, OFlags};
-use rustix::io::Errno;
 
 use crate::revision;
 use crate::run::Reporter;
@@ -121,6 +117,7 @@ pub(crate) fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
+#[cfg(unix)]
 fn in_use() -> impl Iterator<Item = PathBuf> {
     std::fs::read_dir("/proc")
         .into_iter()
@@ -130,83 +127,91 @@ fn in_use() -> impl Iterator<Item = PathBuf> {
         .filter_map(|exe| exe.parent().map(Path::to_path_buf))
 }
 
-struct Folder(OwnedFd);
+#[cfg(not(unix))]
+fn in_use() -> impl Iterator<Item = PathBuf> {
+    // Windows has no /proc to list other running copies of this program.
+    std::iter::empty()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Dir,
+}
+
+/// A directory under the versions tree. Only this program's own data folder is managed here, so
+/// plain host path operations suffice; every entry is checked not to be a link before use.
+struct Folder(PathBuf);
 
 impl Folder {
-    fn open(parent: impl AsFd, path: impl rustix::path::Arg) -> io::Result<Self> {
-        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(Self(at::openat(parent, path, flags, Mode::empty())?))
-    }
-
-    fn ensure(parent: impl AsFd, path: &Path) -> io::Result<Self> {
-        match at::mkdirat(&parent, path, Mode::from_raw_mode(0o777)) {
-            Ok(()) | Err(Errno::EXIST) => Self::open(parent, path),
-            Err(err) => Err(err.into()),
+    fn new(path: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&path)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a folder"));
         }
+        Ok(Self(path))
     }
 
-    fn contains(&self, name: &str, kind: FileType) -> io::Result<bool> {
-        match at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == kind => Ok(true),
-            Ok(_) => Err(Errno::INVAL.into()),
-            Err(Errno::NOENT) => Ok(false),
-            Err(err) => Err(err.into()),
+    fn root(path: &Path) -> io::Result<Self> {
+        Self::new(path.to_path_buf())
+    }
+
+    fn ensure(&self, name: &str) -> io::Result<Self> {
+        Self::new(self.0.join(name))
+    }
+
+    fn contains(&self, name: &str, kind: Kind) -> io::Result<bool> {
+        match fs::symlink_metadata(self.0.join(name)) {
+            Ok(meta) => {
+                let is_kind = match kind {
+                    Kind::File => meta.is_file(),
+                    Kind::Dir => meta.is_dir(),
+                };
+                if is_kind && !meta.file_type().is_symlink() {
+                    Ok(true)
+                } else {
+                    Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected entry"))
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
     fn copy_exe(&self, mut input: File, partial: &str, name: &str) -> io::Result<()> {
         input.rewind()?;
-        let mode = input.metadata()?.permissions().mode() & 0o777;
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        let mut output = File::from(at::openat(&self.0, partial, flags, Mode::from_raw_mode(mode))?);
-        io::copy(&mut input, &mut output)
-            .and_then(|_| output.set_permissions(std::fs::Permissions::from_mode(mode)))
-            .and_then(|_| {
-                drop(output);
-                at::renameat(&self.0, partial, &self.0, name).map_err(Into::into)
-            })
-            .inspect_err(|_| {
-                let _ = at::unlinkat(&self.0, partial, AtFlags::empty());
-            })
+        let partial_path = self.0.join(partial);
+        let final_path = self.0.join(name);
+        let result = (|| {
+            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&partial_path)?;
+            io::copy(&mut input, &mut output)?;
+            drop(output);
+            fs::rename(&partial_path, &final_path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&partial_path);
+        }
+        result
     }
 
     fn prune(&self, active: &Self, keep: impl IntoIterator<Item = PathBuf>) {
-        let Ok(active) = at::fstat(&active.0) else { return };
-        let mut kept = vec![active];
-        kept.extend(keep.into_iter().filter_map(|path| at::stat(path).ok()));
-        self.clear(Some(&kept));
-    }
-
-    fn clear(&self, versions: Option<&[at::Stat]>) {
-        let Ok(entries) = Dir::read_from(&self.0) else { return };
+        let mut kept = vec![active.0.clone()];
+        kept.extend(keep);
+        let canonical: Vec<PathBuf> = kept.iter().filter_map(|path| fs::canonicalize(path).ok()).collect();
+        let Ok(entries) = fs::read_dir(&self.0) else { return };
         for entry in entries.flatten() {
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
+            let path = entry.path();
+            let resolved = fs::canonicalize(&path).ok();
+            if resolved.is_some_and(|resolved| canonical.contains(&resolved)) {
                 continue;
             }
-            let Ok(stat) = at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
-            let keep = |target: at::Stat| versions.is_some_and(|files| {
-                files.iter().any(|s| (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino))
-            });
-            let flags = match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory => {
-                    let Ok(child) = Self::open(&self.0, name) else { continue };
-                    if versions.is_some() && at::fstat(&child.0).map_or(true, keep) {
-                        continue;
-                    }
-                    child.clear(None);
-                    AtFlags::REMOVEDIR
-                }
-                FileType::Symlink if versions.is_some() => {
-                    if at::statat(&self.0, name, AtFlags::empty()).is_ok_and(keep) {
-                        continue;
-                    }
-                    AtFlags::empty()
-                }
-                _ if versions.is_some() => continue,
-                _ => AtFlags::empty(),
-            };
-            let _ = at::unlinkat(&self.0, name, flags);
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
         }
     }
 }
@@ -225,11 +230,11 @@ pub fn install(args: &Args) -> Result<Installed, Failure> {
     let name = format!("{}-{}", short(revision::COMMIT), &hasher.finalize().to_hex()[..8]);
     let versions_dir = versions();
     std::fs::create_dir_all(paths::data_home()).at(versions_dir.display())?;
-    let builds = Folder::ensure(at::CWD, &versions_dir).at(versions_dir.display())?;
+    let builds = Folder::root(&versions_dir).at(versions_dir.display())?;
     let folder = versions_dir.join(&name);
     let to = folder.join(EXE);
-    let build = Folder::ensure(&builds.0, Path::new(&name)).at(folder.display())?;
-    if !build.contains(EXE, FileType::RegularFile).at(to.display())? {
+    let build = builds.ensure(&name).at(folder.display())?;
+    if !build.contains(EXE, Kind::File).at(to.display())? {
         build.copy_exe(input, &format!(".partial.{}", unique_temp_suffix()), EXE).at(to.display())?;
     }
     let mut checkout = args.checkout();
@@ -239,11 +244,11 @@ pub fn install(args: &Args) -> Result<Installed, Failure> {
         if source.canonicalize().at(source.display())? != staging.canonicalize().at(staging.display())? {
             return Err(Failure::Source("The update folder changed.".into()));
         }
-        let exists = build.contains("source", FileType::Directory).at(stored.display())?;
+        let exists = build.contains("source", Kind::Dir).at(stored.display())?;
         crate::mod_builds::Source::verified(if exists { stored.clone() } else { staging.clone() })
             .map_err(|why| Failure::Source(why.to_string()))?;
         if !exists {
-            at::renameat(at::CWD, &staging, &build.0, "source")
+            fs::rename(&staging, build.0.join("source"))
                 .map_err(io::Error::from)
                 .at(stored.display())?;
         }
@@ -267,6 +272,36 @@ pub fn install(args: &Args) -> Result<Installed, Failure> {
     })
 }
 
+#[cfg(not(unix))]
+fn activate(folder: &Path) -> Result<(), Failure> {
+    // Windows does not let an unprivileged program make a directory symlink: the active build is
+    // a copy of the version's folder instead.
+    fn copy(from: &Path, to: &Path) -> io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    let link = current();
+    let next = link.with_file_name(format!(".current.{}", unique_temp_suffix()));
+    let _ = fs::remove_dir_all(&next);
+    copy(folder, &next).at(next.display())?;
+    if link.exists() {
+        fs::remove_dir_all(&link).at(link.display())?;
+    }
+    fs::rename(&next, &link).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&next);
+    }).at(link.display())
+}
+
+#[cfg(unix)]
 fn activate(folder: &Path) -> Result<(), Failure> {
     let link = current();
     let next = link.with_file_name(format!(".current.{}", unique_temp_suffix()));

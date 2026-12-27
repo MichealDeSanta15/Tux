@@ -13,7 +13,6 @@ mod spotify;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -649,8 +648,8 @@ pub(crate) fn lock() -> Result<File> {
     fs::create_dir_all(&home).with_context(|| home.display().to_string())?;
     let path = home.join("update.lock");
     let file = OpenOptions::new().append(true).create(true).open(&path).with_context(|| path.display().to_string())?;
-    // SAFETY: the descriptor is open for as long as `file` lives; the lock goes with it.
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    // The lock is held for as long as `file` lives and goes with it.
+    let taken = crate::portable::lock_file(&file, false);
     ensure!(taken, "An update is running. Try again when it finishes.");
     Ok(file)
 }

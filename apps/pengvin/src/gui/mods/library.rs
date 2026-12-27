@@ -1,6 +1,7 @@
 //! File operations for the launcher's Mods page. Never load a plug-in into the GUI.
 use std::fs::File;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,6 +11,7 @@ use object::read::{ReadCache, elf::ElfFile64};
 use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 use pengvin_gui::locale::en;
 use pengvin_runtime::mods::{self, LastLoad, ModFile};
+#[cfg(unix)]
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use tempfile::NamedTempFile;
 
@@ -63,8 +65,11 @@ pub(super) struct Entry {
 }
 
 fn regular(path: &Path) -> Result<File> {
-    let file = File::options().read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
     let info = file.metadata()?;
     ensure!(info.is_file() && info.len() <= MAX_SIZE, en("Choose a regular file up to 256 MiB."));
     Ok(file)
@@ -244,7 +249,11 @@ pub(super) fn toggle(root: &Path, relative: &str, enable: bool) -> Result<PathBu
         other_name(&item.path, !enable)?
     };
     if target != item.path {
+        #[cfg(unix)]
         renameat_with(CWD, &item.path, CWD, &target, RenameFlags::NOREPLACE)?;
+        // Windows will not rename onto an existing name, which is the no-replace semantics needed.
+        #[cfg(not(unix))]
+        std::fs::rename(&item.path, &target)?;
     }
     mods::save_enabled_override(root, mod_id, enable)?;
     if kerosene {

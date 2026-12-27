@@ -589,10 +589,8 @@ pub fn played_last(last: i64, now: i64, date: impl Fn(i64) -> String) -> String 
         return en("Never").to_owned();
     }
     let local_day = |at: i64| {
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        // SAFETY: localtime_r fills `tm` from a valid time.
-        unsafe { libc::localtime_r(&at, &mut tm) };
-        (at + tm.tm_gmtoff).div_euclid(86_400)
+        let offset = crate::portable::local_time(at).map_or(0, |tm| i64::from(tm.offset_minutes) * 60);
+        (at + offset).div_euclid(86_400)
     };
     match local_day(now) - local_day(last) {
         0 => en("Today").to_owned(),

@@ -5,7 +5,7 @@ mod vdf;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::MetadataExt;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -341,8 +341,7 @@ fn configs(home: &Path) -> Result<Vec<PathBuf>> {
             let config = entry.path().join("config");
             if config.is_dir() {
                 let path = config.canonicalize()?;
-                let meta = fs::metadata(&path)?;
-                if seen.insert((meta.dev(), meta.ino())) {
+                if seen.insert(path.clone()) {
                     configs.push(path);
                 }
             }
@@ -352,7 +351,16 @@ fn configs(home: &Path) -> Result<Vec<PathBuf>> {
     Ok(configs)
 }
 
+#[cfg(not(unix))]
 fn steam_closed() -> Result<()> {
+    // Checking for a running Steam process by /proc is a Linux mechanism; Windows Steam manages
+    // its own files without our waiting.
+    Ok(())
+}
+
+#[cfg(unix)]
+fn steam_closed() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let uid = fs::metadata("/proc/self")?.uid();
     for process in fs::read_dir("/proc")? {
         let process = process?;

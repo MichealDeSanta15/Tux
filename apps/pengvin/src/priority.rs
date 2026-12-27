@@ -59,7 +59,7 @@ fn launcher() -> Option<PathBuf> {
 }
 
 fn known(host: &Path) -> bool {
-    let list = host.join(LAUNCHERS).join(unsafe { libc::getuid() }.to_string());
+    let list = host.join(LAUNCHERS).join(crate::portable::user_id().to_string());
     let known = std::fs::read_to_string(list).unwrap_or_default();
     launcher().is_some_and(|launcher| known.lines().any(|known| Path::new(known) == launcher))
 }
@@ -129,7 +129,7 @@ fn as_root(on: bool, launcher: &Path) -> std::io::Result<Output> {
         command.args(["/bin/sh", "-c", FIRST, "pengvin-priority"]).arg(file.path()).arg(tool::sha256(PROGRAM));
         copy = Some(file);
     }
-    let user = unsafe { libc::getuid() }.to_string();
+    let user = crate::portable::user_id().to_string();
     let output = command.arg(if on { "install" } else { "remove" }).arg(user).arg(launcher).stdin(Stdio::null()).output();
     drop(copy);
     output

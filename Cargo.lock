@@ -4775,6 +4775,7 @@ dependencies = [
  "i-slint-core",
  "pengvin-core",
  "pengvin-linux",
+ "pengvin-windows",
  "png",
  "rfd",
  "slint",

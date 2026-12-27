@@ -5,7 +5,9 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,7 +17,77 @@ use pengvin_gui::slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, StyledTe
 use pengvin_gui::{BlockKind, ReadmeBlock};
 use pengvin_runtime::mods::{self, ModFile};
 use pulldown_cmark::{BlockQuoteKind, Event, Options, Parser, Tag, TagEnd};
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+
+/// The folder a README lives in, opened so everything read beneath it stays inside it.
+#[cfg(unix)]
+struct Folder(File);
+#[cfg(not(unix))]
+struct Folder {
+    path: PathBuf,
+}
+
+impl Folder {
+    fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)?;
+            Ok(Folder(file))
+        }
+        #[cfg(not(unix))]
+        {
+            if !fs::metadata(path)?.is_dir() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(Folder { path: path.to_path_buf() })
+        }
+    }
+
+    /// Opens a regular file inside the folder. Refuses a path that leaves it: an absolute one,
+    /// `..`, or a link.
+    fn beneath(&self, path: &Path) -> io::Result<File> {
+        #[cfg(unix)]
+        {
+            let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+            let file = File::from(openat2(
+                self.0.as_fd(),
+                path,
+                flags,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+            )?);
+            if !file.metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(file)
+        }
+        #[cfg(not(unix))]
+        {
+            use std::path::Component;
+            if path.is_absolute() || !path.components().all(|part| matches!(part, Component::Normal(_))) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            // Refuse a link or a reparse point anywhere on the way to the file.
+            let mut at = self.path.clone();
+            for part in path.components() {
+                at.push(part);
+                let meta = fs::symlink_metadata(&at)?;
+                if meta.file_type().is_symlink() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+            }
+            let file = File::open(&at)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(file)
+        }
+    }
+}
 
 use super::{library, s};
 
@@ -195,12 +267,8 @@ impl Text {
 /// The README at `path` and, when `gallery`, the pictures in `images/` beside it; `None` when it
 /// can't be read or is the one in `known`.
 pub(super) fn read(path: &Path, known: Option<&Stamp>, gallery: bool) -> Option<(Stamp, Vec<Block>, Vec<Picture>)> {
-    let folder = File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path.parent()?)
-        .ok()?;
-    let file = beneath(&folder, Path::new(path.file_name()?)).ok()?;
+    let folder = Folder::open(path.parent()?).ok()?;
+    let file = folder.beneath(Path::new(path.file_name()?)).ok()?;
     let info = file.metadata().ok()?;
     let stamp = Stamp {
         modified: info.modified().ok(),
@@ -223,7 +291,7 @@ pub(super) fn read(path: &Path, known: Option<&Stamp>, gallery: bool) -> Option<
 
 /// The PNG and JPEG files in `images/` in `dir`, open as `folder`, by name. Only the first
 /// [`MAX_GALLERY`] are tried; one that can't be read is left out.
-fn gallery(folder: &File, dir: &Path) -> Vec<Picture> {
+fn gallery(folder: &Folder, dir: &Path) -> Vec<Picture> {
     let Ok(listed) = fs::read_dir(dir.join(IMAGES)) else { return Vec::new() };
     let mut names: Vec<String> = listed
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
@@ -235,23 +303,6 @@ fn gallery(folder: &File, dir: &Path) -> Vec<Picture> {
     names.sort();
     names.truncate(MAX_GALLERY);
     names.iter().filter_map(|name| picture_at(folder, &Path::new(IMAGES).join(name))).collect()
-}
-
-/// Opens a regular file inside `folder`. The kernel refuses a path that leaves it: an absolute one,
-/// `..` or a link.
-fn beneath(folder: &File, path: &Path) -> io::Result<File> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let file = File::from(openat2(
-        folder.as_fd(),
-        path,
-        flags,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    )?);
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    Ok(file)
 }
 
 fn decode_picture(bytes: &[u8]) -> Option<Picture> {
@@ -277,14 +328,15 @@ fn decode_picture(bytes: &[u8]) -> Option<Picture> {
 
 /// The picture a README names, if it is a PNG or JPEG in the README's own folder. An address on the
 /// web is only ever looked up as a path there.
-fn picture(folder: &File, dest: &str) -> Option<Picture> {
+fn picture(folder: &Folder, dest: &str) -> Option<Picture> {
     let path = decoded(dest.split(['?', '#']).next()?)?;
     picture_at(folder, Path::new(&path))
 }
 
 /// The picture at `path` inside `folder`.
-fn picture_at(folder: &File, path: &Path) -> Option<Picture> {
-    let file = beneath(folder, path)
+fn picture_at(folder: &Folder, path: &Path) -> Option<Picture> {
+    let file = folder
+        .beneath(path)
         .ok()
         .filter(|file| file.metadata().is_ok_and(|info| info.len() <= MAX_PICTURE))?;
     let mut bytes = Vec::new();

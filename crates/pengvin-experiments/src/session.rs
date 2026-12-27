@@ -1319,14 +1319,40 @@ async fn run(
     mut input: mpsc::UnboundedReceiver<Command>,
     emit: Emit,
 ) -> Result<()> {
-    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
-    let changes = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
-    inotify::add_watch(
-        &changes,
-        pengvin_link::Access::experiments()?,
-        WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF | WatchFlags::MODIFY,
-    )?;
-    let access = unsafe { tokio::io::unix::AsyncFd::register(changes) }?;
+    #[cfg(unix)]
+    struct Changes(tokio::io::unix::AsyncFd<rustix::fd::OwnedFd>);
+    #[cfg(not(unix))]
+    struct Changes;
+    #[cfg(unix)]
+    impl Changes {
+        async fn readable(&self) -> std::io::Result<()> {
+            self.0.readable().await.map(|_| ())
+        }
+    }
+    #[cfg(not(unix))]
+    impl Changes {
+        async fn readable(&self) -> std::io::Result<()> {
+            // There is no inotify on Windows: the access-file watcher never fires.
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+    #[cfg(unix)]
+    let access = {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        let changes = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+        inotify::add_watch(
+            &changes,
+            pengvin_link::Access::experiments()?,
+            WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF | WatchFlags::MODIFY,
+        )?;
+        Changes(unsafe { tokio::io::unix::AsyncFd::register(changes) }?)
+    };
+    #[cfg(not(unix))]
+    let access = {
+        let _ = pengvin_link::Access::experiments()?;
+        Changes
+    };
     pengvin_link::Access::experiments()?;
     let history = History::open()?;
     history.claim(&host.to_string())?;

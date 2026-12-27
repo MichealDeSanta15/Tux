@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, Read};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -55,7 +56,11 @@ impl Icon {
 
 /// A regular file of at most MAX_FILE bytes, and no link: a link could point anywhere, a device among them.
 fn read(file: &Path) -> Option<Vec<u8>> {
-    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file).ok()?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(file).ok()?;
     let info = file.metadata().ok()?;
     if !info.is_file() || info.len() > MAX_FILE {
         return None;

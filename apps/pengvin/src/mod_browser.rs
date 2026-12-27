@@ -7,8 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1201,21 +1199,25 @@ fn curl_download_public(
     ])
     .arg(dest)
     .arg(url)
-    .process_group(0)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(stderr.try_clone().context("curl")?);
-    let parent_pid = std::process::id();
-    // SAFETY: `pre_exec` runs between `fork` and `exec` and calls only async-signal-safe libc
-    // syscalls (`prctl`, `getppid`, `raise`).
-    unsafe {
-        cmd.pre_exec(move || {
-            let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            if libc::getppid() as u32 != parent_pid {
-                libc::raise(libc::SIGTERM);
-            }
-            Ok(())
-        });
+    crate::portable::new_process_group(&mut cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent_pid = std::process::id();
+        // SAFETY: `pre_exec` runs between `fork` and `exec` and calls only async-signal-safe libc
+        // syscalls (`prctl`, `getppid`, `raise`).
+        unsafe {
+            cmd.pre_exec(move || {
+                let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() as u32 != parent_pid {
+                    libc::raise(libc::SIGTERM);
+                }
+                Ok(())
+            });
+        }
     }
     let mut child = cmd
         .spawn()
@@ -2142,20 +2144,24 @@ fn build_mod_artifact(
     if item.workspace {
         cargo.args(["-p", &item.id]);
     }
-    let parent_pid = std::process::id();
-    // SAFETY: `pre_exec` runs between `fork` and `exec` and calls only async-signal-safe libc
-    // syscalls (`prctl`, `getppid`, `raise`).
-    unsafe {
-        cargo.pre_exec(move || {
-            let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            if libc::getppid() as u32 != parent_pid {
-                libc::raise(libc::SIGTERM);
-            }
-            Ok(())
-        });
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent_pid = std::process::id();
+        // SAFETY: `pre_exec` runs between `fork` and `exec` and calls only async-signal-safe libc
+        // syscalls (`prctl`, `getppid`, `raise`).
+        unsafe {
+            cargo.pre_exec(move || {
+                let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() as u32 != parent_pid {
+                    libc::raise(libc::SIGTERM);
+                }
+                Ok(())
+            });
+        }
     }
+    crate::portable::new_process_group(&mut cargo);
     let mut child = cargo
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(log_file)
@@ -2938,21 +2944,15 @@ impl BuildLock {
             .write(true)
             .open(&path)
             .with_context(|| path.display().to_string())?;
-        // SAFETY: `file` is an open file descriptor owned by `BuildLock`; `flock` takes a valid fd
-        // and advisory lock flags with no pointer dereferences.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        ensure!(rc == 0, "could not lock {}: {}", path.display(), io::Error::last_os_error());
+        let taken = crate::portable::lock_file(&file, true);
+        ensure!(taken, "could not lock {}", path.display());
         Ok(Self(file))
     }
 }
 
 impl Drop for BuildLock {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is still open until after `Drop::drop` returns; unlocking an advisory
-        // flock on a valid owned fd is always safe.
-        unsafe {
-            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
-        }
+        crate::portable::unlock_file(&self.0);
     }
 }
 

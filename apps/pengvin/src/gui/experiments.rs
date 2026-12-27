@@ -96,24 +96,13 @@ fn date(seconds: Option<u64>, time_only: bool) -> String {
         .unwrap_or_default()
 }
 fn chrono_lite(at: std::time::SystemTime, time_only: bool) -> Option<String> {
-    let seconds = libc::time_t::try_from(at.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
-    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
-    unsafe {
-        if libc::localtime_r(&seconds, tm.as_mut_ptr()).is_null() {
-            return None;
-        }
-        let tm = tm.assume_init();
-        Some(if time_only {
-            format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
-        } else {
-            format!(
-                "{:04}-{:02}-{:02}",
-                tm.tm_year + 1900,
-                tm.tm_mon + 1,
-                tm.tm_mday
-            )
-        })
-    }
+    let seconds = i64::try_from(at.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let tm = crate::portable::local_time(seconds)?;
+    Some(if time_only {
+        format!("{:02}:{:02}", tm.hour, tm.minute)
+    } else {
+        format!("{:04}-{:02}-{:02}", tm.year, tm.month, tm.day)
+    })
 }
 fn dimensions(value: &Value) -> Option<String> {
     let (w, h) = (value.get(0)?.as_u64()?, value.get(1)?.as_u64()?);
