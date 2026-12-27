@@ -1,7 +1,7 @@
 //! The file layer on Windows: the OS's kernel32 and ucrtbase answer the title's file imports
-//! natively, so this module exports nothing to the HLE registry. What remains is the drive
-//! mapping (a real DOS device mapping, so the title's own file calls reach the host folder) and
-//! the Win32-shaped opener the DirectStorage HLE calls.
+//! natively (the loader's import hooks rewrite the title's virtual drive paths in-process, so no
+//! DOS device or drive letters are installed in the OS). What remains is the drive mapping
+//! table and the Win32-shaped opener the DirectStorage HLE calls.
 
 #![allow(non_snake_case)]
 
@@ -97,6 +97,7 @@ pub(crate) extern "win64" fn GetFileAttributesExW(path: *const u16, _level: i32,
         pengvin_win32::thread::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
+    let name = fs::rewrite_title_path(&name).unwrap_or(name);
     let meta = match std::fs::metadata(&name) {
         Ok(meta) => meta,
         Err(error) => {

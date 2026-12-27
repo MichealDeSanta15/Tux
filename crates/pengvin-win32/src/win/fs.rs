@@ -61,6 +61,8 @@ pub fn resolve_path(win_path: &str, mode: ResolveMode) -> Result<PathBuf, u32> {
     if win_path.is_empty() || win_path.contains('\0') {
         return Err(ERROR_INVALID_PARAMETER);
     }
+    let mapped = rewrite_title_path(win_path);
+    let win_path = mapped.as_deref().unwrap_or(win_path);
     let path = PathBuf::from(win_path);
     match mode {
         ResolveMode::Existing => {
@@ -147,50 +149,72 @@ pub const INVALID_HANDLE_VALUE: HANDLE = usize::MAX as HANDLE;
 static DRIVES: LazyLock<Mutex<HashMap<char, PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Maps drive `letter` (e.g. `G:`) to `root` with a DOS device mapping, so the title's real file
-/// calls reach the host folder.
+/// Maps drive `letter` (e.g. `G:`) to `root`. This is process-private: nothing is installed in
+/// the OS, so the drive never shows up in Explorer or outlives the process. Title calls that name
+/// `letter` are rewritten to the host folder by [`rewrite_title_path`] (the loader's file-API
+/// hooks and the HLE file layer).
 pub fn define_drive(letter: char, root: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        DDD_NO_BROADCAST_SYSTEM, DDD_RAW_TARGET_PATH, DefineDosDeviceW,
-    };
     let letter = letter.to_ascii_uppercase();
     if !letter.is_ascii_uppercase() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a drive letter"));
     }
     let rooted = root.canonicalize()?;
-    let rooted = rooted.strip_prefix(r"\\?\").unwrap_or(&rooted).to_path_buf();
-    let target = format!(r"\??\{}", rooted.display());
-    let device = format!("{letter}:");
-    let wide_device: Vec<u16> = device.encode_utf16().chain(std::iter::once(0)).collect();
-    let wide_target: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: both strings are NUL-terminated UTF-16; a raw target path names the host folder.
-    let ok = unsafe {
-        DefineDosDeviceW(
-            DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM,
-            wide_device.as_ptr(),
-            wide_target.as_ptr(),
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    // `Path::strip_prefix(r"\\?\")` never matches a verbatim disk path (`\\?\D:\...`): its
+    // components start with a disk prefix, not an empty verbatim prefix. Strip it as text.
+    let canonical = rooted.to_string_lossy().into_owned();
+    let stripped = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
+    let stripped = stripped.trim_end_matches('\\');
+    let rooted = PathBuf::from(if stripped.is_empty() { "\\" } else { stripped });
     DRIVES.lock().unwrap_or_else(|e| e.into_inner()).insert(letter, rooted);
     Ok(())
 }
 
-/// Whether a DOS device named `letter` (`X:`) is already defined.
+/// Whether `letter` (`X:`) is already taken by a real logical drive or a virtual mapping.
 pub fn drive_in_use(letter: char) -> bool {
-    let device = format!("{}:", letter.to_ascii_uppercase());
-    let wide: Vec<u16> = device.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut buffer = [0u16; 8];
-    // SAFETY: valid NUL-terminated device name and a writable buffer.
-    unsafe {
-        windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(
-            wide.as_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len() as u32,
-        ) != 0
+    let letter = letter.to_ascii_uppercase();
+    if DRIVES.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&letter) {
+        return true;
     }
+    let bit = 1u32 << (letter as u8 - b'A');
+    // SAFETY: no arguments; returns the bitmask of logical drives.
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() & bit != 0 }
+}
+
+/// Rewrites a title path whose drive letter is virtual (`G:\...`, `G:/...`, `\??\G:\...`,
+/// `\\?\G:\...`) to the mapped host folder, normalizing `/` to `\`. `None` when the path does not
+/// start with a virtual drive (host paths, UNC paths, relative paths).
+pub fn rewrite_title_path(path: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix(r"\??\")
+        .or_else(|| path.strip_prefix(r"\\?\"))
+        .unwrap_or(path);
+    let bytes = rest.as_bytes();
+    if bytes.len() < 2 || bytes[1] != b':' {
+        return None;
+    }
+    let letter = (bytes[0] as char).to_ascii_uppercase();
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let tail = &rest[2..];
+    if !tail.is_empty() && !tail.starts_with('\\') && !tail.starts_with('/') {
+        return None;
+    }
+    let root = drive_root(letter)?;
+    let mut out = root.to_string_lossy().into_owned();
+    if !out.ends_with('\\') {
+        out.push('\\');
+    }
+    for part in tail.trim_start_matches(['\\', '/']).split(['\\', '/']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if !out.ends_with('\\') {
+            out.push('\\');
+        }
+        out.push_str(part);
+    }
+    Some(out)
 }
 
 /// The host folder a drive letter was mapped to by [`define_drive`].

@@ -22,7 +22,8 @@ pub fn resolve(dll: &str, name: &str) -> Option<usize> {
         return None;
     }
     match name {
-        "XAudio2Create" => {
+        // `XAudio2_9.dll` exports `XAudio2Create` at ordinal 1; imports by ordinal name it `#1`.
+        "XAudio2Create" | "#1" => {
             let hook = CREATE.load(Ordering::Acquire);
             (hook != 0).then_some(hook)
         }

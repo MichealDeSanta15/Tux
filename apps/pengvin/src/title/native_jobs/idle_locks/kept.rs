@@ -41,12 +41,22 @@ thread_local! {
     static SEAT: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Offset of `KEPT` from the thread pointer, for the patched `fs:`-relative accesses.
+#[cfg(unix)]
 fn offset() -> Option<i32> {
     let thread: usize;
     unsafe {
         std::arch::asm!("mov {}, fs:[0]", out(reg) thread, options(nostack, readonly, preserves_flags));
     }
     i32::try_from(KEPT.with(Cell::as_ptr) as i64 - thread as i64).ok()
+}
+
+/// Windows keeps thread-local storage behind the TEB's TLS pointer array, not at a fixed offset
+/// from the thread pointer, so the patched code cannot name `KEPT` with a segment displacement:
+/// the title keeps its shared lock slots.
+#[cfg(windows)]
+fn offset() -> Option<i32> {
+    None
 }
 
 impl Pool {

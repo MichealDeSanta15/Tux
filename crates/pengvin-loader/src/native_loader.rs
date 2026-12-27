@@ -205,7 +205,16 @@ pub fn proc_address(module: usize, symbol: &str, first: &dyn Fn(&str, &str) -> O
     }
     let found = {
         let modules = MODULES.lock().unwrap_or_else(|e| e.into_inner());
-        let image = modules.iter().find(|m| m.base == module)?;
+        let Some(image) = modules.iter().find(|m| m.base == module) else {
+            drop(modules);
+            // A real OS module handle (kernel32, kernelbase and friends): the Windows loader
+            // knows its exports.
+            #[cfg(windows)]
+            if let Some(found) = host_proc_address(module, symbol) {
+                return Some(found);
+            }
+            return None;
+        };
         let ordinal = symbol.strip_prefix('#').and_then(|o| o.parse::<u32>().ok());
         let export = image.exports.iter().find(|e| match ordinal {
             Some(o) => u32::from(e.ordinal) == o,
@@ -233,6 +242,23 @@ pub fn proc_address(module: usize, symbol: &str, first: &dyn Fn(&str, &str) -> O
         Some(base) => proc_address(base, name, first),
         None => system_export(&dll, name, first),
     }
+}
+
+/// Asks the Windows loader for an export of a real OS module handle.
+#[cfg(windows)]
+fn host_proc_address(module: usize, symbol: &str) -> Option<usize> {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    let ordinal = symbol.strip_prefix('#').and_then(|o| o.parse::<u16>().ok());
+    // SAFETY: the caller's handle is a module handle (or an invalid one, which the loader
+    // refuses with a null answer); the name is NUL-terminated.
+    let proc = match ordinal {
+        Some(n) => unsafe { GetProcAddress(module as _, n as usize as *const u8) },
+        None => {
+            let name = std::ffi::CString::new(symbol).ok()?;
+            unsafe { GetProcAddress(module as _, name.as_ptr() as *const u8) }
+        }
+    };
+    proc.map(|proc| proc as usize)
 }
 
 fn system_export(dll: &str, symbol: &str, first: &dyn Fn(&str, &str) -> Option<usize>) -> Option<usize> {

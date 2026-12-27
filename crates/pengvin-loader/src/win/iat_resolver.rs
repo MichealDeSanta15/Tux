@@ -18,6 +18,9 @@ use windows_sys::Win32::System::LibraryLoader::{
 
 use crate::resolve::{ImportResolver, Provenance, Resolution};
 
+#[path = "path_redir.rs"]
+mod path_redir;
+
 #[derive(Debug, Default, Clone)]
 pub struct NativeBindReport {
     pub hle: usize,
@@ -137,13 +140,33 @@ pub fn slice_export(dll: &str, function: &str) -> Option<*const c_void> {
     host_export(dll, function)
 }
 
-/// Looks up `dll!function` through the Windows loader: an already-loaded module first, then the
-/// standard search path (application directory, system directories, current directory, `PATH`).
+/// Looks up `dll!function` through the Windows loader: the HLE shims for Xbox-only exports
+/// first, then an already-loaded module, then the standard search path (application directory,
+/// system directories, current directory, `PATH`). `#N` names an export by ordinal.
 fn host_export(dll: &str, function: &str) -> Option<*const c_void> {
+    if let Some(address) = pengvin_win32::xaudio2::resolve(dll, function) {
+        return Some(address as *const c_void);
+    }
+    if let Some(address) = path_redir::title_export(dll, function) {
+        return Some(address);
+    }
+    // Title threads must get the title's TLS view (slot 0) and TLS callbacks before their start
+    // routine runs, so thread creation goes through the hooked trampoline, not raw kernel32.
+    if function == "CreateThread" {
+        let dll = dll.to_ascii_lowercase();
+        if dll == "kernel32.dll" || dll == "kernelbase.dll" || dll.starts_with("api-ms-win-core-processthreads") {
+            return Some(pengvin_win32::thread::CreateThread as *const () as *const c_void);
+        }
+    }
     let module = load_module(dll)?;
-    let name = CString::new(function).ok()?;
-    // SAFETY: `module` is a live module handle and `name` is NUL-terminated.
-    let proc = unsafe { GetProcAddress(module, name.as_ptr().cast()) }?;
+    let proc = if let Some(ordinal) = function.strip_prefix('#').and_then(|n| n.parse::<u16>().ok()) {
+        // SAFETY: `module` is a live module handle and the ordinal is the caller's import.
+        unsafe { GetProcAddress(module, ordinal as usize as *const u8) }
+    } else {
+        let name = CString::new(function).ok()?;
+        // SAFETY: `module` is a live module handle and `name` is NUL-terminated.
+        unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+    }?;
     Some(proc as *const c_void)
 }
 

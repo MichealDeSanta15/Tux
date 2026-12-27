@@ -39,6 +39,9 @@ thread_local! {
     };
 }
 
+/// Offset of this loop's thread-local claim from the thread pointer, for the patched
+/// `fs:`-relative accesses.
+#[cfg(unix)]
 fn slot(kind: Loop) -> Option<i32> {
     let slot = move || {
         let start: usize;
@@ -52,6 +55,14 @@ fn slot(kind: Loop) -> Option<i32> {
     (std::thread::spawn(slot).join().ok() == Some(here))
         .then(|| i32::try_from(here).ok())
         .flatten()
+}
+
+/// Windows keeps thread-local storage behind the TEB's TLS pointer array, so there is no
+/// fixed displacement from the thread pointer to name `OWN` in patched code: the quick claim
+/// path is left out and every point takes the visiting stub.
+#[cfg(windows)]
+fn slot(_kind: Loop) -> Option<i32> {
+    None
 }
 
 unsafe fn claim(kind: Loop, counter: usize, count: u32, most: u32) -> (u32, Range<u32>) {

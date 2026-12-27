@@ -241,7 +241,10 @@ fn stub_code(site: &Site, at: usize, stub: usize, shared: usize) -> Option<Vec<u
     c.put_u32(TEB_LANE)?;
     c.put(&[0x48, 0x85, 0xd2]);
     c.jump(JZ, Label::Shared);
-    c.put(&[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
+    #[cfg(unix)]
+    c.put(&[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]); // mov rax, fs:[0]
+    #[cfg(windows)]
+    c.put(&[0x65, 0x48, 0x8b, 0x04, 0x25, 0x30, 0, 0, 0]); // mov rax, gs:[0x30], the TEB self-pointer
     c.put(&[0x48, 0x3b, 0x42, disp8(LANE_OWNER)?]);
     c.jump(JNE, Label::Shared);
     c.mark(Label::Publish);

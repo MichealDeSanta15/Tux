@@ -535,10 +535,13 @@ impl Table {
         let regions = os::pieces(start, end);
         os::unmap_preserve(start)?;
         self.views.remove(&start);
-        self.drop_section_ref(section);
         os::split_placeholder(at)?;
+        // `map_regions` looks the section up for each half, so the old view's reference is only
+        // given back once both halves are mapped: with this view the last one, dropping it first
+        // would close the handle out from under the remap.
         self.map_regions(section, start, at, offset, &regions)?;
         self.map_regions(section, at, end, offset + (at - start) as u64, &regions)?;
+        self.drop_section_ref(section);
         Ok(())
     }
 
@@ -723,11 +726,11 @@ impl Table {
                 "[{lo:#x}, {hi:#x}) is not aligned to the system allocation granularity"
             ));
         }
-        // The whole space must be free: one placeholder reserves it.
-        if let Err(error) = os::placeholder(lo, hi - lo) {
-            return Err(format!("[{lo:#x}, {hi:#x}) cannot be held: {error}"));
-        }
-        self.holds.push(space);
+        // Unlike Linux, a Windows process already has its modules, heaps and stacks spread across
+        // this range, so there is no single free placeholder of this size to take. Every mapping
+        // this table makes is placed and checked explicitly by `reserve`/`commit` instead, so the
+        // range is accepted without being recorded as a hold.
+        let _ = (lo, hi);
         Ok(())
     }
 

@@ -193,6 +193,10 @@ unsafe extern "system" fn on_fault(pointers: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: as above.
     let ctx = unsafe { &mut *pointers.ContextRecord };
     let code = record.ExceptionCode as u32;
+    // `SetThreadName` raises this benign MSVC exception and catches it itself; leave it alone.
+    if code == 0x406d_1388 {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     let mut info = FaultInfo {
         code,
         address: 0,

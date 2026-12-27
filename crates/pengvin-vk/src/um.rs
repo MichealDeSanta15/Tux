@@ -1257,14 +1257,16 @@ fn probe_view(name: binds::Name, offset: u64, cpu: usize, mark: u64) -> Option<b
     if at.is_null() {
         return None;
     }
-    let shown = show(name, offset, K64, at as usize, Access::ReadWrite)
+    let shown = show(name, offset, K64, at as usize, Access::ReadWrite);
+    let seen = shown
         && unsafe {
             ((cpu + offset as usize) as *mut u64).write_volatile(mark);
             (at as *const u64).read_volatile() == mark
         };
+    tracing::debug!(at = format_args!("{:#x}", at as usize), cpu = format_args!("{cpu:#x}"), offset = format_args!("{offset:#x}"), shown, seen, "unified memory: probe view");
     hide(at as usize, K64);
     unsafe { mem::VirtualFree(at, 0, mem::MEM_RELEASE) };
-    Some(shown)
+    Some(seen)
 }
 
 /// The pools that live once in card memory: each whole in its window, and lent from its spots to title addresses.
@@ -1380,7 +1382,8 @@ fn show(name: binds::Name, offset: u64, len: usize, at: usize, access: Access) -
         return false;
     }
     // The table's shown bit waits for the caller, which publishes once the card's part is staged.
-    if pengvin_linux::mem::map_unpublished(at, len, store, offset, access).is_err() {
+    if let Err(why) = pengvin_linux::mem::map_unpublished(at, len, store, offset, access) {
+        tracing::warn!(at = format_args!("{at:#x}"), len, offset = format_args!("{offset:#x}"), ?why, "unified memory: the table refused to show a store page");
         return false;
     }
     // The GPU-only twin keeps the file's pages: a card page is at one title address.

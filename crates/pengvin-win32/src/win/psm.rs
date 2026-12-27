@@ -319,14 +319,16 @@ impl std::fmt::Display for Refused {
 }
 
 fn lock_instance(path: &std::path::Path) -> Result<std::fs::File, Refused> {
+    use std::io::{Seek, SeekFrom, Write};
     use std::os::windows::fs::OpenOptionsExt;
-    // Exclusive sharing: a second open of the same lock file fails while the first is held.
-    let file = std::fs::OpenOptions::new()
+    // The file stays readable to the child process running the title: the lock is a byte-range
+    // lock, and the file holds the id of the process that took it.
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .share_mode(0)
+        .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
         .open(path)
         .map_err(|error| {
             if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) || error.kind() == std::io::ErrorKind::PermissionDenied {
@@ -335,17 +337,85 @@ fn lock_instance(path: &std::path::Path) -> Result<std::fs::File, Refused> {
                 Refused::Failed(format!("{}: {error}", path.display()))
             }
         })?;
+    if !crate::fs::try_lock_exclusive(&file) {
+        return Err(Refused::Held(path.to_owned()));
+    }
+    // Byte 0 is the locked byte; the holder's process id is written after it so another process
+    // can read it (byte-range locks are mandatory for reads on Windows).
+    let _ = file.set_len(0);
+    let _ = file.seek(SeekFrom::Start(8));
+    let _ = write!(file, "{}", std::process::id());
     Ok(file)
+}
+
+/// The process id of the holder recorded in the lock file, if readable.
+fn recorded_holder(path: &std::path::Path) -> Option<u32> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(8)).ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    text.trim().parse().ok()
 }
 
 pub fn reserve_instance(path: &std::path::Path) -> Result<std::fs::File, String> {
     lock_instance(path).map_err(|refused| refused.to_string())
 }
 
+/// The id of this process's parent, which the launcher is when it runs the title.
+fn parent_pid() -> Option<u32> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct ProcessBasicInformation {
+        exit_status: isize,
+        peb_base: *mut c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        pid: usize,
+        parent_pid: usize,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: *mut c_void,
+            class: u32,
+            info: *mut c_void,
+            len: u32,
+            ret: *mut u32,
+        ) -> i32;
+    }
+    let mut info: ProcessBasicInformation = unsafe { std::mem::zeroed() };
+    // SAFETY: ProcessBasicInformation (class 0) with a writable buffer of the right size.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            (-1isize) as *mut c_void,
+            0,
+            (&raw mut info).cast(),
+            std::mem::size_of::<ProcessBasicInformation>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    (status >= 0).then_some(info.parent_pid as u32)
+}
+
 pub fn hold_instance(path: &std::path::Path) -> Result<(), String> {
-    let file = reserve_instance(path)?;
-    let _ = HELD.set(Instance { _file: file });
-    Ok(())
+    match lock_instance(path) {
+        Ok(file) => {
+            let _ = HELD.set(Instance { _file: file });
+            Ok(())
+        }
+        Err(Refused::Held(_)) => {
+            // The launcher runs the title as its child and already holds this lock for the run:
+            // like the inherited open file description on Unix, the child shares that hold.
+            let holder = recorded_holder(path);
+            if holder.is_some() && holder == parent_pid() {
+                Ok(())
+            } else {
+                Err(Refused::Held(path.to_owned()).to_string())
+            }
+        }
+        Err(other) => Err(other.to_string()),
+    }
 }
 
 /// console does when it suspends a title.

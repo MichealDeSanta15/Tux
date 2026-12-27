@@ -1556,11 +1556,61 @@ impl Shown {
         })
     }
 
-    /// Shared RAM views (importing the title's pages as card memory) use `mmap` of a pool file,
-    /// which has no Windows equivalent yet: heaps stay on the card in copied mode.
+    /// Views `bytes` of the pool's section (`fd`, from section offset `start`) for the card to
+    /// import as host memory: the pages are the same the title sees through `show`.
     #[cfg(windows)]
-    fn map(_lo: u64, _fd: RawFd, _start: u64, _bytes: usize) -> Result<Self, VkResult> {
-        Err(VK_ERROR_FEATURE_NOT_PRESENT)
+    fn map(lo: u64, fd: RawFd, start: u64, bytes: usize) -> Result<Self, VkResult> {
+        use windows_sys::Win32::System::Memory::{
+            MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MapViewOfFile3, PAGE_NOACCESS,
+            PAGE_READWRITE, VirtualAlloc2, VirtualFree,
+        };
+        let section = pengvin_linux::sys::desc::handle(fd).ok_or(VK_ERROR_MEMORY_MAP_FAILED)?;
+        // SAFETY: a fresh placeholder of our own and a view of the section over it; the section
+        // stays alive through the view after its handle is closed.
+        let placeholder = unsafe {
+            VirtualAlloc2(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                bytes,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if placeholder.is_null() {
+            return Err(VK_ERROR_OUT_OF_HOST_MEMORY);
+        }
+        // SAFETY: the placeholder is placed at `placeholder` and is free memory; the section is
+        // a live mapping handle and the offset and length are 64 KiB multiples.
+        let view = unsafe {
+            MapViewOfFile3(
+                section,
+                std::ptr::null_mut(),
+                placeholder,
+                start,
+                bytes,
+                MEM_REPLACE_PLACEHOLDER,
+                PAGE_READWRITE,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let at = view.Value as usize;
+        if at == 0 {
+            // SAFETY: the placeholder was made above and no view took it.
+            unsafe { VirtualFree(placeholder, 0, 0x8000) };
+            return Err(VK_ERROR_MEMORY_MAP_FAILED);
+        }
+        Ok(Self {
+            lo,
+            buffer: VK_NULL_HANDLE,
+            memory: VK_NULL_HANDLE,
+            reserved: None,
+            at,
+            len: bytes,
+            punch: None,
+        })
     }
 
     /// The bytes of the file here that are not in RAM: what an import takes.
@@ -2128,6 +2178,22 @@ impl VkCard {
         if shown.memory != VK_NULL_HANDLE {
             unsafe { (self.free_memory)(self.device, shown.memory, std::ptr::null()) };
         }
+        if shown.at != 0 {
+            use windows_sys::Win32::System::Memory::{
+                MEM_PRESERVE_PLACEHOLDER, MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile2, VirtualFree,
+            };
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            // SAFETY: the view is ours and the imported memory that read it is freed above; the
+            // placeholder left behind is freed with it.
+            let view = MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: shown.at as *mut std::ffi::c_void,
+            };
+            let unmapped = unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) };
+            if unmapped != 0 {
+                // SAFETY: the placeholder is at `shown.at`, the view's base, and has no views.
+                unsafe { VirtualFree(shown.at as *mut std::ffi::c_void, 0, 0x8000) };
+            }
+        }
     }
 
     fn copy_command(&mut self) -> Result<VkCommandBuffer, VkResult> {
@@ -2264,6 +2330,14 @@ impl Card for VkCard {
         let mut needs = VkMemoryRequirements::default();
         unsafe { (self.get_buffer_memory_requirements)(self.device, chunk_buf, &mut needs) };
         if needs.memoryTypeBits & (1 << self.memory_type) == 0 || needs.size > bytes {
+            tracing::warn!(
+                memory_type = self.memory_type,
+                bits = format_args!("{:#x}", needs.memoryTypeBits),
+                need = needs.size,
+                bytes,
+                align = needs.alignment,
+                "arena chunk: a chunk buffer's memory requirements do not fit the card's memory type"
+            );
             unsafe { (self.destroy_buffer)(self.device, chunk_buf, std::ptr::null()) };
             return Err(VK_ERROR_FEATURE_NOT_PRESENT);
         }

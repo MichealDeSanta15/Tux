@@ -419,6 +419,49 @@ pub fn start_of(thread: HANDLE) -> Option<(usize, usize)> {
 
 /// # Safety
 /// As Win32 `CreateThread`: `start` is a valid Win64 entry point accepting `param`.
+/// Hooks registered by the loader around every thread created through [`CreateThread`]: `begin`
+/// runs on the new thread before the title's start routine (its boxed value is kept alive until
+/// after `end`), `end` runs after it. Used to give title threads their TLS view and TLS callbacks.
+pub type ThreadBegin = fn() -> Box<dyn std::any::Any>;
+static THREAD_BEGIN: AtomicUsize = AtomicUsize::new(0);
+static THREAD_END: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_thread_hooks(begin: ThreadBegin, end: fn()) {
+    THREAD_END.store(end as usize, Ordering::Release);
+    THREAD_BEGIN.store(begin as usize, Ordering::Release);
+}
+
+struct ThreadStart {
+    start: unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32,
+    param: *mut core::ffi::c_void,
+}
+
+unsafe extern "system" fn thread_trampoline(param: *mut core::ffi::c_void) -> u32 {
+    // SAFETY: `param` is the boxed `ThreadStart` handed to CreateThread below.
+    let data = unsafe { Box::from_raw(param as *mut ThreadStart) };
+    let begin = THREAD_BEGIN.load(Ordering::Acquire);
+    let end = THREAD_END.load(Ordering::Acquire);
+    let guard = if begin != 0 {
+        // SAFETY: registered by `set_thread_hooks` with this signature.
+        let begin: ThreadBegin = unsafe { std::mem::transmute(begin) };
+        Some(begin())
+    } else {
+        None
+    };
+    // SAFETY: the title's start routine, called with its own parameter as CreateThread would.
+    let code = match run_catching_exit(|| unsafe { (data.start)(data.param) }) {
+        Ok(code) => code,
+        Err(code) => code,
+    };
+    if end != 0 {
+        // SAFETY: registered by `set_thread_hooks` with this signature.
+        let end: fn() = unsafe { std::mem::transmute(end) };
+        end();
+    }
+    drop(guard);
+    code
+}
+
 pub unsafe extern "win64" fn CreateThread(
     attributes: *const core::ffi::c_void,
     stack_size: usize,
@@ -430,21 +473,41 @@ pub unsafe extern "win64" fn CreateThread(
     let Some(start) = start else {
         return std::ptr::null_mut();
     };
-    // SAFETY: the Win64 entry point has the same ABI as the Win32 thread start routine.
-    let start: windows_sys::Win32::System::Threading::LPTHREAD_START_ROUTINE = Some(unsafe {
-        std::mem::transmute::<unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32, unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(start)
-    });
-    // SAFETY: forwarding the caller's Win32 arguments.
-    unsafe {
+    let trampoline: windows_sys::Win32::System::Threading::LPTHREAD_START_ROUTINE = Some(thread_trampoline);
+    if THREAD_BEGIN.load(Ordering::Acquire) == 0 {
+        // No hooks: forward the caller's start routine as it is.
+        let start: windows_sys::Win32::System::Threading::LPTHREAD_START_ROUTINE = Some(unsafe {
+            std::mem::transmute::<unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32, unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(start)
+        });
+        // SAFETY: forwarding the caller's Win32 arguments.
+        return unsafe {
+            windows_sys::Win32::System::Threading::CreateThread(
+                attributes.cast(),
+                stack_size,
+                start,
+                param,
+                flags,
+                thread_id,
+            )
+        };
+    }
+    let data = Box::into_raw(Box::new(ThreadStart { start, param }));
+    // SAFETY: forwarding the caller's Win32 arguments; the trampoline takes the boxed start.
+    let handle = unsafe {
         windows_sys::Win32::System::Threading::CreateThread(
             attributes.cast(),
             stack_size,
-            start,
-            param,
+            trampoline,
+            data.cast(),
             flags,
             thread_id,
         )
+    };
+    if handle.is_null() {
+        // SAFETY: the thread never started, so nothing else holds the box.
+        drop(unsafe { Box::from_raw(data) });
     }
+    handle
 }
 
 /// Frame saved by [`run_catching_exit`] so a thread can jump out of `ExitThread` back to its

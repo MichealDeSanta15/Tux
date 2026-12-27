@@ -243,6 +243,33 @@ unsafe fn on_crash(code: u32, info: &FaultInfo, ctx: &mut FaultContext) -> bool 
         offset += STACK_ROW_BYTES;
     }
     text.push_str(&format!(
+        "faulting code: {}\n",
+        describe_address(info.at)
+    ));
+    {
+        use windows_sys::Win32::Foundation::HMODULE;
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleHandleExW,
+        };
+        let mut module: HMODULE = std::ptr::null_mut();
+        // SAFETY: `info.at` is the faulting code address; the module handle is only read.
+        let ok = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                info.at as *const u16,
+                &mut module,
+            )
+        };
+        if ok != 0 && !module.is_null() {
+            text.push_str(&format!(
+                "faulting module: base={:#x} rva={:#x}\n",
+                module as usize,
+                info.at - module as usize
+            ));
+        }
+    }
+    text.push_str(&format!(
         "fault address: {}\n",
         describe_address(info.address)
     ));

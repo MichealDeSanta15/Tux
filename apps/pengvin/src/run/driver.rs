@@ -383,6 +383,18 @@ impl Driver {
         Self { family: Family::Radv, icd: Some(settings.paths.radv_icd()), reason: "driver.vulkan".to_owned() }
     }
 
+    /// On Windows the system Vulkan loader (`vulkan-1.dll`) and the ICDs installed with the
+    /// graphics driver are used; there is no bundled patched Mesa driver or manifest to choose.
+    #[cfg(windows)]
+    pub fn preferred(_settings: &Settings, _gpus: &[Gpu]) -> Self {
+        Self {
+            family: Family::Nvidia,
+            icd: None,
+            reason: "system Vulkan driver".to_owned(),
+        }
+    }
+
+    #[cfg(not(windows))]
     pub fn preferred(settings: &Settings, gpus: &[Gpu]) -> Self {
         let named = |family, icd, reason: &str| Self {
             family,
@@ -445,6 +457,15 @@ impl Driver {
         (old && settings.driver.picked() && self.is_proprietary_nvidia(settings)).then_some(version)
     }
 
+    #[cfg(windows)]
+    pub fn problem(&self, settings: &Settings) -> Option<String> {
+        // With no manifest the system loader picks the installed driver; `driver.env` is the
+        // user's own responsibility.
+        let _ = settings;
+        None
+    }
+
+    #[cfg(not(windows))]
     pub fn problem(&self, settings: &Settings) -> Option<String> {
         if let Some(version) = self.outdated(settings) {
             return Some(format!("NVIDIA driver {version} is too old. Install {NVIDIA_OLDEST} or newer."));
@@ -461,6 +482,14 @@ impl Driver {
         })
     }
 
+    /// On Windows the graphics driver reads no Linux loader or Mesa environment variables; only
+    /// the user's `driver.env` entries apply.
+    #[cfg(windows)]
+    pub fn env(&self, settings: &Settings) -> BTreeMap<String, String> {
+        settings.driver.env.iter().map(|(key, value)| (key.as_str().to_owned(), value.clone())).collect()
+    }
+
+    #[cfg(not(windows))]
     pub fn env(&self, settings: &Settings) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
         let mut set = |key: &str, value: String| {

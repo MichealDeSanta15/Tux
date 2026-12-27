@@ -1046,8 +1046,8 @@ impl Pool {
 }
 
 impl Shown {
-    /// Windows pools are bookkeeping only until a backing the card can import exists: the pool's
-    /// pages live on the card and the feed copies the title's RAM to and from them.
+    /// On Windows each pool is its own pagefile-backed section, so its pages live at offsets from
+    /// 0 in that section and `mem::store` maps the title's views from it.
     #[cfg(windows)]
     fn make(&mut self, grain: u64, bytes: u64, pool: &mut u64) -> VkResult {
         if !grain.is_power_of_two() || grain < PAGE || bytes == 0 || !aligned(bytes) {
@@ -1057,11 +1057,31 @@ impl Shown {
         let Some(end) = self.end.checked_add(bytes) else {
             return VK_ERROR_OUT_OF_HOST_MEMORY;
         };
-        // SAFETY: a negative descriptor stands for no handle and is never used or closed.
-        let fd = unsafe { <OwnedFd as FromRawFd>::from_raw_fd(-1) };
+        // Sections are created in 64 KiB granularity.
+        let section_bytes = bytes.next_multiple_of(64 << 10);
+        let Ok(high) = u32::try_from(section_bytes >> 32) else { return VK_ERROR_OUT_OF_HOST_MEMORY };
+        let low = section_bytes as u32;
+        // SAFETY: INVALID_HANDLE_VALUE asks for a pagefile-backed section; no attributes or name.
+        let section = unsafe {
+            windows_sys::Win32::System::Memory::CreateFileMappingW(
+                (-1isize) as windows_sys::Win32::Foundation::HANDLE,
+                std::ptr::null(),
+                windows_sys::Win32::System::Memory::PAGE_READWRITE,
+                high,
+                low,
+                std::ptr::null(),
+            )
+        };
+        if section.is_null() {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        // The memory table closes the section when its store closes; the descriptor only names it.
+        let fd_id = pengvin_linux::sys::desc::add_section(section, false);
+        // SAFETY: the descriptor came from the handle table.
+        let fd = unsafe { <OwnedFd as FromRawFd>::from_raw_fd(fd_id) };
         let made = Pool {
             fd: Arc::new(fd),
-            start: self.end,
+            start: 0,
             bytes,
             grain,
             home: None,
