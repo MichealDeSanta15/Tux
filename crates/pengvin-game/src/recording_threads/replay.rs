@@ -277,44 +277,23 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
             })
             .collect(),
     );
-    let bytes = (functions.len() * STUB)
-        .max(1)
-        .next_multiple_of(pengvin_linux::mem::PAGE);
-    let stubs_ptr = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            bytes,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        )
-    };
     let mut failed = Vec::new();
-    if stubs_ptr == libc::MAP_FAILED {
-        return functions
-            .iter()
-            .map(|&(target, ..)| (target, DetourError::NoRoom(target, target)))
-            .collect();
-    }
-    let stubs = stubs_ptr as usize;
-    for (i, entry) in entries.iter().enumerate() {
+    let mut stubs = Vec::with_capacity(functions.len());
+    for entry in entries {
         let mut code = [0xCCu8; STUB];
         code[..2].copy_from_slice(&[0x49, 0xBB]);
         code[2..10].copy_from_slice(&(entry as *const Entry as u64).to_le_bytes());
         code[10..12].copy_from_slice(&[0x48, 0xB8]);
         code[12..20].copy_from_slice(&(victory_replay_thunk as *const () as u64).to_le_bytes());
         code[20..22].copy_from_slice(&[0xFF, 0xE0]);
-        unsafe {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), (stubs + i * STUB) as *mut u8, STUB)
+        // One read-execute stub page per function; the pages live for the process.
+        let Ok(page) = pengvin_linux::mem::code(&code) else {
+            return functions
+                .iter()
+                .map(|&(target, ..)| (target, DetourError::NoRoom(target, target)))
+                .collect();
         };
-    }
-    if unsafe { libc::mprotect(stubs_ptr, bytes, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
-        unsafe { libc::munmap(stubs_ptr, bytes) };
-        return functions
-            .iter()
-            .map(|&(target, ..)| (target, DetourError::NoRoom(target, target)))
-            .collect();
+        stubs.push(page.as_ptr() as usize);
     }
     for (i, &(target, end, _)) in functions.iter().enumerate() {
         let placed = unsafe {
@@ -323,7 +302,7 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
                     target,
                     &bytes,
                     &relative,
-                    stubs + i * STUB,
+                    stubs[i],
                     &entries[i].original,
                 ),
                 None => Err(DetourError::OtherCode(target)),

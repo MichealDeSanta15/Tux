@@ -28,10 +28,16 @@ pub(super) unsafe extern "C" fn cancel_ffi(ctx: usize, handle: u64) -> bool {
         .is_some_and(|c| c.session.fibers.unregister(ctx, Handle::from_u64(handle)))
 }
 
+#[cfg(unix)]
 fn page_size() -> usize {
     // SAFETY: querying `_SC_PAGESIZE` is thread-safe and has no preconditions.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if size > 0 { size as usize } else { 4096 }
+}
+
+#[cfg(windows)]
+fn page_size() -> usize {
+    pengvin_linux::mem::page_size()
 }
 
 struct Stack {
@@ -45,6 +51,7 @@ struct Stack {
 unsafe impl Send for Stack {}
 
 impl Stack {
+    #[cfg(unix)]
     fn new(entry: FiberFn, user: usize) -> Option<(Self, usize)> {
         let guard = page_size();
         let usable = STACK_BYTES.next_multiple_of(guard);
@@ -98,6 +105,54 @@ impl Stack {
         ))
     }
 
+    #[cfg(windows)]
+    fn new(entry: FiberFn, user: usize) -> Option<(Self, usize)> {
+        use pengvin_linux::mem::{self, Access, Owner, Place};
+        let guard = page_size();
+        let usable = STACK_BYTES.next_multiple_of(guard);
+        let total = guard.checked_add(usable)?;
+        let place = Place::Within { lowest: 0x1_0000, highest: 0x7FFF_FFFF_0000 };
+        let raw = mem::reserve(place, total, guard, Owner::Ours).ok()?;
+        if mem::commit(raw, total, Access::ReadWrite).is_err() {
+            let _ = mem::release(raw);
+            return None;
+        }
+        if mem::protect(raw, guard, Access::None).is_err() {
+            let _ = mem::release(raw);
+            return None;
+        }
+        let base = NonNull::new(raw as *mut u8)?;
+        let top = base.as_ptr() as usize + total;
+        debug_assert_eq!(top % 16, 0);
+        // Popped by the Win64 `switch_context`: 10 XMM slots (160 bytes), then r15, r14, r13=user,
+        // r12=entry, rsi, rdi, rbx, rbp, then `ret` into `fiber_start` with `rsp == top`.
+        let frame: [u64; 29] = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // xmm6..xmm15
+            0,
+            0,
+            user as u64,
+            entry as *const () as usize as u64,
+            0,
+            0,
+            0,
+            0,
+            fiber_start as *const () as usize as u64,
+        ];
+        let initial_rsp = top - size_of_val(&frame);
+        // SAFETY: `[initial_rsp, top)` lies at the top of the writable region, 8-byte aligned.
+        unsafe {
+            std::ptr::copy_nonoverlapping(frame.as_ptr(), initial_rsp as *mut u64, frame.len());
+        }
+        Some((
+            Self {
+                base,
+                guard_bytes: guard,
+                total,
+            },
+            initial_rsp,
+        ))
+    }
+
     fn usable_bounds(&self) -> (usize, usize) {
         let base = self.base.as_ptr() as usize;
         (base + self.guard_bytes, base + self.total)
@@ -106,9 +161,14 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
+        #[cfg(unix)]
         // SAFETY: `base`/`total` come from `mmap`; a stack is only dropped while its fiber is
         // switched out.
         let _ = unsafe { libc::munmap(self.base.as_ptr().cast(), self.total) };
+        #[cfg(windows)]
+        {
+            let _ = pengvin_linux::mem::release(self.base.as_ptr() as usize);
+        }
     }
 }
 
@@ -125,6 +185,7 @@ thread_local! {
     static ACTIVE: Cell<*mut ActiveCall> = const { Cell::new(std::ptr::null_mut()) };
 }
 
+#[cfg(unix)]
 #[unsafe(naked)]
 unsafe extern "C" fn switch_context(_save_rsp: *mut usize, _next_rsp: usize) {
     std::arch::naked_asm!(
@@ -146,11 +207,75 @@ unsafe extern "C" fn switch_context(_save_rsp: *mut usize, _next_rsp: usize) {
     )
 }
 
+/// Win64: rcx = save_rsp, rdx = next_rsp. Saves every non-volatile GPR and XMM register.
+#[cfg(windows)]
+#[unsafe(naked)]
+unsafe extern "C" fn switch_context(_save_rsp: *mut usize, _next_rsp: usize) {
+    std::arch::naked_asm!(
+        "push rbp",
+        "push rbx",
+        "push rdi",
+        "push rsi",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "sub rsp, 160",
+        "movdqu [rsp + 0], xmm6",
+        "movdqu [rsp + 16], xmm7",
+        "movdqu [rsp + 32], xmm8",
+        "movdqu [rsp + 48], xmm9",
+        "movdqu [rsp + 64], xmm10",
+        "movdqu [rsp + 80], xmm11",
+        "movdqu [rsp + 96], xmm12",
+        "movdqu [rsp + 112], xmm13",
+        "movdqu [rsp + 128], xmm14",
+        "movdqu [rsp + 144], xmm15",
+        "mov [rcx], rsp",
+        "mov rsp, rdx",
+        "movdqu xmm6, [rsp + 0]",
+        "movdqu xmm7, [rsp + 16]",
+        "movdqu xmm8, [rsp + 32]",
+        "movdqu xmm9, [rsp + 48]",
+        "movdqu xmm10, [rsp + 64]",
+        "movdqu xmm11, [rsp + 80]",
+        "movdqu xmm12, [rsp + 96]",
+        "movdqu xmm13, [rsp + 112]",
+        "movdqu xmm14, [rsp + 128]",
+        "movdqu xmm15, [rsp + 144]",
+        "add rsp, 160",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rsi",
+        "pop rdi",
+        "pop rbx",
+        "pop rbp",
+        "ret",
+    )
+}
+
+#[cfg(unix)]
 #[unsafe(naked)]
 unsafe extern "C" fn fiber_start() {
     std::arch::naked_asm!(
         "mov rdi, r12",
         "mov rsi, r13",
+        "call {run}",
+        "ud2",
+        run = sym fiber_run,
+    )
+}
+
+/// Win64: entered with `rsp` 16-byte aligned and the fiber's entry point in r12, user in r13.
+#[cfg(windows)]
+#[unsafe(naked)]
+unsafe extern "C" fn fiber_start() {
+    std::arch::naked_asm!(
+        "mov rcx, r12",
+        "mov rdx, r13",
+        "sub rsp, 32",
         "call {run}",
         "ud2",
         run = sym fiber_run,
@@ -517,7 +642,7 @@ impl Drop for Scheduler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

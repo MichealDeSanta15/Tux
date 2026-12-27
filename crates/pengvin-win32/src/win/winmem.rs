@@ -148,3 +148,47 @@ pub unsafe extern "system" fn VirtualQuery(
 pub fn resolve(_dll: &str, _name: &str) -> Option<usize> {
     None
 }
+
+/// Who owns a mapped region, as the regions API reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    Free,
+    /// The title's own reservations.
+    Title,
+    /// The title's image, the host's images, PengVIn's own code near the title.
+    Image,
+    /// Any other mapping: the heap, stacks, the drivers' memory.
+    Host,
+}
+
+/// What the title's `VirtualQuery` answers for `at`, with its owner.
+pub fn describe_all(at: usize) -> Option<(MEMORY_BASIC_INFORMATION, Holder)> {
+    use pengvin_linux::mem::{self, Owner};
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a valid writable output buffer of the right length.
+    let wrote = unsafe {
+        windows_sys::Win32::System::Memory::VirtualQuery(
+            at as *const c_void,
+            &mut info,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if wrote == 0 {
+        return None;
+    }
+    let holder = if info.State == MEM_FREE {
+        Holder::Free
+    } else if info.Type == MEM_IMAGE {
+        Holder::Image
+    } else {
+        match mem::query(at) {
+            Some(found) => match found.reservation.owner {
+                Owner::Title => Holder::Title,
+                Owner::Image => Holder::Image,
+                Owner::Ours => Holder::Host,
+            },
+            None => Holder::Host,
+        }
+    };
+    Some((info, holder))
+}

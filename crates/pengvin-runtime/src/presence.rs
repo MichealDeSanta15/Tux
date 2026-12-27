@@ -3,7 +3,9 @@
 //! status reads as the title. With Discord closed it waits and tries again.
 
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -66,11 +68,17 @@ pub(crate) fn requested() -> Option<Show> {
     crate::settings::settings().discord.clone()
 }
 
+/// The Discord IPC stream: a Unix socket on Linux, the app's named pipe on Windows.
+#[cfg(unix)]
+type Discord = UnixStream;
+#[cfg(windows)]
+type Discord = std::fs::File;
+
 pub(crate) fn start(show: Show) {
     *SHOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(show.clone());
     let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let spawned = std::thread::Builder::new().name("pengvin discord".into()).spawn(move || {
-        let mut discord: Option<UnixStream> = None;
+        let mut discord: Option<Discord> = None;
         let mut sent: Option<Option<Line>> = None;
         loop {
             let details = DETAILS.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -139,6 +147,7 @@ fn activity(line: Option<&Line>, started: Option<u64>, icon: &Icon) -> serde_jso
 }
 
 /// The sockets the Discord app listens on: native, Flatpak and Snap installs.
+#[cfg(unix)]
 fn sockets() -> Vec<PathBuf> {
     let roots: Vec<PathBuf> = ["XDG_RUNTIME_DIR", "TMPDIR"]
         .iter()
@@ -157,21 +166,46 @@ fn sockets() -> Vec<PathBuf> {
     found
 }
 
-fn connect() -> Option<UnixStream> {
-    for path in sockets() {
-        let Ok(mut stream) = UnixStream::connect(&path) else { continue };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+fn connect() -> Option<Discord> {
+    #[cfg(unix)]
+    let candidates: Vec<std::ffi::OsString> = sockets().into_iter().map(Into::into).collect();
+    #[cfg(windows)]
+    let candidates: Vec<std::ffi::OsString> = (0..10)
+        .map(|i| format!(r"\\.\pipe\discord-ipc-{i}").into())
+        .collect();
+    for path in candidates {
+        let mut stream = {
+            #[cfg(unix)]
+            {
+                match UnixStream::connect(&path) {
+                    Ok(stream) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        stream
+                    }
+                    Err(_) => continue,
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // GENERIC_READ | GENERIC_WRITE, and byte-mode pipe reads as the frames arrive.
+                match std::fs::OpenOptions::new().read(true).write(true).access_mode(0xc000_0000).open(&path) {
+                    Ok(stream) => stream,
+                    Err(_) => continue,
+                }
+            }
+        };
         let hello = json!({ "v": 1, "client_id": CLIENT_ID });
         if send(&mut stream, OP_HANDSHAKE, &hello).is_ok() && receive(&mut stream).is_ok() {
-            tracing::info!(socket = %path.display(), "discord: connected");
+            tracing::info!(socket = %std::path::Path::new(&path).display(), "discord: connected");
             return Some(stream);
         }
     }
     None
 }
 
-fn set_activity(stream: &mut UnixStream, activity: serde_json::Value) -> std::io::Result<()> {
+fn set_activity(stream: &mut Discord, activity: serde_json::Value) -> std::io::Result<()> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let message = json!({
         "cmd": "SET_ACTIVITY",
@@ -192,11 +226,12 @@ fn frame(op: u32, body: &serde_json::Value) -> Vec<u8> {
     bytes
 }
 
-fn send(stream: &mut UnixStream, op: u32, body: &serde_json::Value) -> std::io::Result<()> {
-    stream.write_all(&frame(op, body))
+fn send(stream: &mut Discord, op: u32, body: &serde_json::Value) -> std::io::Result<()> {
+    stream.write_all(&frame(op, body))?;
+    stream.flush()
 }
 
-fn receive(stream: &mut UnixStream) -> std::io::Result<(u32, Vec<u8>)> {
+fn receive(stream: &mut Discord) -> std::io::Result<(u32, Vec<u8>)> {
     let mut head = [0u8; 8];
     stream.read_exact(&mut head)?;
     let op = u32::from_le_bytes(head[..4].try_into().expect("4 bytes"));

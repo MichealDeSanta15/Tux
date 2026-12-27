@@ -147,13 +147,7 @@ pub mod d2d1;
 #[cfg(unix)]
 pub mod dwrite;
 #[cfg(unix)]
-pub mod file_hooks;
-#[cfg(unix)]
-pub mod file_overlay;
-#[cfg(unix)]
 pub mod fs;
-#[cfg(unix)]
-pub mod keys;
 #[cfg(unix)]
 pub mod loader;
 #[cfg(unix)]
@@ -189,8 +183,6 @@ pub mod time;
 #[cfg(unix)]
 pub mod ucrt;
 #[cfg(unix)]
-pub mod version;
-#[cfg(unix)]
 pub mod vk_thunk;
 #[cfg(unix)]
 pub mod watch;
@@ -215,8 +207,15 @@ pub mod xinput;
 #[cfg(unix)]
 mod keyboard_layout;
 #[cfg(windows)]
+pub mod file_hooks;
+#[cfg(windows)]
+pub mod file_overlay;
+#[cfg(windows)]
 #[path = "win/fs.rs"]
 pub mod fs;
+#[cfg(windows)]
+#[path = "keys.rs"]
+pub mod keys;
 #[cfg(windows)]
 #[path = "win/look.rs"]
 pub mod look;
@@ -253,6 +252,9 @@ pub mod winerror;
 #[cfg(windows)]
 #[path = "win/winmem.rs"]
 pub mod winmem;
+#[cfg(windows)]
+#[path = "version.rs"]
+pub mod version;
 #[cfg(windows)]
 #[path = "win/owner.rs"]
 pub mod owner;

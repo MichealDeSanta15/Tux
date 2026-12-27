@@ -3,8 +3,6 @@
 //! unwind-information reader (`unwind`, `offline`) is the same code as on Linux.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) const UNW_FLAG_NHANDLER: u32 = 0;
 pub(crate) const UNW_FLAG_EHANDLER: u32 = 1;

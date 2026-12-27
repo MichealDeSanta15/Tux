@@ -21,8 +21,11 @@ mod natives_ext;
 mod texture_layers;
 mod file_hooks;
 mod files;
+#[cfg_attr(windows, path = "win/guard.rs")]
 pub(crate) mod guard;
+#[cfg_attr(windows, path = "win/host_net.rs")]
 mod host_net;
+#[cfg_attr(windows, path = "win/http.rs")]
 mod http;
 mod input;
 mod input_more;
@@ -35,6 +38,7 @@ pub(crate) mod natives;
 pub mod packages;
 mod patches;
 mod phone;
+#[cfg_attr(windows, path = "win/programs.rs")]
 mod programs;
 mod saved_settings;
 pub mod saves;
@@ -56,7 +60,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
+#[cfg(unix)]
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+#[cfg(windows)]
+use libloading::os::windows::Library;
 
 use callbacks::{Callbacks, HookKind};
 pub use callbacks::Callback;
@@ -2295,14 +2302,40 @@ impl ModRuntime {
 
 static MODS: OnceLock<ModRuntime> = OnceLock::new();
 
+fn open_library(path: &Path) -> std::result::Result<Library, libloading::Error> {
+    #[cfg(unix)]
+    {
+        // SAFETY: a mod library; its initializers run here.
+        unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: a mod library; its DllMain runs here.
+        unsafe { Library::new(path) }
+    }
+}
+
 fn library_copy(path: &Path) -> std::io::Result<Option<tempfile::NamedTempFile>> {
     use std::io::{self, ErrorKind, Read};
-    use std::os::unix::fs::OpenOptionsExt;
 
-    let source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    // Open the library itself, never a link that stands in for it.
+    #[cfg(unix)]
+    let source = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(windows)]
+    let source = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?
+    };
     let before = source.metadata()?;
     if !before.is_file() {
         return Err(io::Error::from(ErrorKind::InvalidInput));
@@ -2370,7 +2403,7 @@ impl InitEnv<'_> {
         let failure = |why: &dyn std::fmt::Display| format!("failed to open {}: {why}", path.display());
         let copy = library_copy(path).map_err(|why| failure(&why))?;
         let image = copy.as_ref().map_or(path, |file| file.path());
-        let library = unsafe { Library::open(Some(image), RTLD_NOW | RTLD_LOCAL) }
+        let library = open_library(image)
             .map(ManuallyDrop::new)
             .map_err(|why| failure(&why))?;
         if let Some(copy) = copy {

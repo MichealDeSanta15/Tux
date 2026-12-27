@@ -162,20 +162,99 @@ pub mod fw_pool_guard {
         word >> (slot_idx & 31) & 1 == 0
     }
 
+    #[cfg(unix)]
     struct RecursiveMutex(UnsafeCell<std::mem::MaybeUninit<libc::pthread_mutex_t>>);
 
     // SAFETY: `pthread_mutex_t` is initialized exactly once in-place under `Once` before its
     // pointer is exposed, and `pthread_mutex_t` is designed for concurrent access at a fixed
     // static address.
+    #[cfg(unix)]
     unsafe impl Send for RecursiveMutex {}
+    #[cfg(unix)]
     unsafe impl Sync for RecursiveMutex {}
 
+    #[cfg(unix)]
     static FWPOOL_MUTEX: RecursiveMutex = RecursiveMutex(UnsafeCell::new(std::mem::MaybeUninit::uninit()));
+    #[cfg(unix)]
     static FWPOOL_MUTEX_INIT: Once = Once::new();
+    /// A small re-entrant lock: on Windows the host is a native Windows process and std's
+    /// `ReentrantLock` is still unstable, so the workers share this one.
+    #[cfg(windows)]
+    struct RecursiveLock {
+        state: std::sync::Mutex<Option<(std::thread::ThreadId, usize)>>,
+        free: std::sync::Condvar,
+    }
+
+    #[cfg(windows)]
+    impl RecursiveLock {
+        const fn new() -> Self {
+            Self { state: std::sync::Mutex::new(None), free: std::sync::Condvar::new() }
+        }
+
+        fn try_acquire(&self) -> bool {
+            let me = std::thread::current().id();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.as_ref().is_some_and(|(owner, _)| *owner == me) {
+                if let Some((_, count)) = state.as_mut() {
+                    *count += 1;
+                }
+                true
+            } else if state.is_none() {
+                *state = Some((me, 1));
+                true
+            } else {
+                false
+            }
+        }
+
+        fn acquire(&self) {
+            let me = std::thread::current().id();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if state.as_ref().is_some_and(|(owner, _)| *owner == me) {
+                    if let Some((_, count)) = state.as_mut() {
+                        *count += 1;
+                    }
+                    return;
+                }
+                if state.is_none() {
+                    *state = Some((me, 1));
+                    return;
+                }
+                state = self.free.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        fn release(&self) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((owner, count)) = *state {
+                if count <= 1 {
+                    *state = None;
+                    self.free.notify_one();
+                } else {
+                    *state = Some((owner, count - 1));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    struct RecursiveGuard(&'static RecursiveLock);
+
+    #[cfg(windows)]
+    impl Drop for RecursiveGuard {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    #[cfg(windows)]
+    static FWPOOL_LOCK: RecursiveLock = RecursiveLock::new();
     static FWPOOL_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
     static FWPOOL_CALLS: AtomicU64 = AtomicU64::new(0);
     static FWPOOL_WAITS: AtomicU64 = AtomicU64::new(0);
 
+    #[cfg(unix)]
     pub(super) fn mutex() -> *mut libc::pthread_mutex_t {
         FWPOOL_MUTEX_INIT.call_once(|| {
             // SAFETY: uninitialized static storage initialized exactly once before any pointer is
@@ -198,8 +277,10 @@ pub mod fw_pool_guard {
         FWPOOL_MUTEX.0.get().cast::<libc::pthread_mutex_t>()
     }
 
+    #[cfg(unix)]
     struct MutexLeaveGuard(*mut libc::pthread_mutex_t);
 
+    #[cfg(unix)]
     impl Drop for MutexLeaveGuard {
         fn drop(&mut self) {
             // SAFETY: acquired by the owning thread before constructing the guard.
@@ -246,15 +327,26 @@ pub mod fw_pool_guard {
         if empty(slot_idx) {
             return;
         }
-        let lock = mutex();
-        // SAFETY: initialized before the detour is placed; recursive on the owning thread.
-        unsafe {
-            if libc::pthread_mutex_trylock(lock) != 0 {
-                FWPOOL_WAITS.fetch_add(1, Ordering::Relaxed);
-                let _ = libc::pthread_mutex_lock(lock);
+        #[cfg(unix)]
+        let _leave = {
+            let lock = mutex();
+            // SAFETY: initialized before the detour is placed; recursive on the owning thread.
+            unsafe {
+                if libc::pthread_mutex_trylock(lock) != 0 {
+                    FWPOOL_WAITS.fetch_add(1, Ordering::Relaxed);
+                    let _ = libc::pthread_mutex_lock(lock);
+                }
             }
-        }
-        let _leave = MutexLeaveGuard(lock);
+            MutexLeaveGuard(lock)
+        };
+        #[cfg(windows)]
+        let _leave = {
+            if !FWPOOL_LOCK.try_acquire() {
+                FWPOOL_WAITS.fetch_add(1, Ordering::Relaxed);
+                FWPOOL_LOCK.acquire();
+            }
+            RecursiveGuard(&FWPOOL_LOCK)
+        };
         FWPOOL_CALLS.fetch_add(1, Ordering::Relaxed);
         let orig_addr = FWPOOL_ORIGINAL.load(Ordering::Acquire);
         // SAFETY: `detour` stores the relocated trampoline with Release ordering before patching.
@@ -297,6 +389,7 @@ pub mod fw_pool_guard {
             }
         }
         // Pre-initialize the recursive mutex before patching so workers never race on init.
+        #[cfg(unix)]
         let _ = mutex();
         // SAFETY: exact 16-byte position-independent prologue verified above; title not running yet.
         match unsafe {
@@ -661,6 +754,7 @@ mod tests {
         assert!(!should_skip(0x14f2_808a0, 0, 0x2000_0000, 0x0120_0000u64 << 32));
     }
 
+    #[cfg(unix)]
     #[test]
     fn fw_pool_recursive_mutex_allows_reentry_and_hands_off_after_both_releases() {
         let lock = fw_pool_guard::mutex();

@@ -3,7 +3,6 @@
 //! over them since changes nothing. The file is opened at the first call; plain play pays nothing.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -32,6 +31,31 @@ struct Title {
 
 static TITLE: OnceLock<Title> = OnceLock::new();
 static IMAGE: OnceLock<Option<Image>> = OnceLock::new();
+
+/// Positional read of exactly `buf.len()` bytes at `offset`.
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        return file.read_exact_at(buf, offset);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !buf.is_empty() {
+            match file.seek_read(buf, offset) {
+                Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+                Ok(n) => {
+                    buf = &mut buf[n..];
+                    offset += n as u64;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Notes the title's executable, mapped at `base` as `info` describes it. Once, at load.
 pub(super) fn set_title(path: &Path, base: usize, info: &ImageInfo) {
@@ -82,7 +106,7 @@ impl Image {
             .ok()?;
         let length = file.metadata().ok()?.len();
         let mut headers = vec![0; HEADER_PROBE.min(length as usize)];
-        file.read_exact_at(&mut headers, 0).ok()?;
+        read_exact_at(&file, &mut headers, 0).ok()?;
         let stamp = layout::file_header_offset(&headers)?.checked_add(FILE_HEADER_TIME_DATE_STAMP)?;
         if layout::read_u32(&headers, stamp)? != title.timestamp {
             tracing::warn!(path = %title.path.display(), "mods: the title's executable changed since it was mapped; its own bytes are not answered");
@@ -123,7 +147,7 @@ impl Image {
         for s in std::iter::once(&header).chain(&self.sections) {
             let (from, to) = (rva.max(s.rva), end.min(s.rva + s.len));
             if from < to {
-                self.file.read_exact_at(&mut out[from - rva..to - rva], s.file_offset + (from - s.rva) as u64)?;
+                read_exact_at(&self.file, &mut out[from - rva..to - rva], s.file_offset + (from - s.rva) as u64)?;
             }
         }
         Ok(())

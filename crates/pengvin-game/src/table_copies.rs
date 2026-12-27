@@ -547,6 +547,7 @@ fn lane_offset(index: usize) -> usize {
     index * LANE_LINE % 4096
 }
 
+#[cfg(unix)]
 fn map_lane(index: usize) -> Option<usize> {
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     let at = unsafe {
@@ -555,9 +556,31 @@ fn map_lane(index: usize) -> Option<usize> {
     (at != libc::MAP_FAILED).then(|| at as usize + lane_offset(index))
 }
 
+#[cfg(windows)]
+fn map_lane(index: usize) -> Option<usize> {
+    use pengvin_linux::mem::{self, Access, Owner, Place};
+    let place = Place::Within { lowest: 0x1_0000, highest: 0x7FFF_FFFF_0000 };
+    let base = mem::reserve(place, LANE_BYTES, 4096, Owner::Ours).ok()?;
+    if mem::commit(base, LANE_BYTES, Access::ReadWrite).is_err() {
+        let _ = mem::release(base);
+        return None;
+    }
+    Some(base + lane_offset(index))
+}
+
+#[cfg(unix)]
 fn this_thread() -> u64 {
     let at: u64;
     unsafe { std::arch::asm!("mov {}, fs:[0]", out(reg) at, options(nostack, readonly, preserves_flags)) };
+    at
+}
+
+/// On Windows a thread's identity is its TEB address (`gs:[0x30]`), unique while the thread lives.
+#[cfg(windows)]
+fn this_thread() -> u64 {
+    let at: u64;
+    // SAFETY: reads the current thread's TEB self-pointer.
+    unsafe { std::arch::asm!("mov {}, gs:[0x30]", out(reg) at, options(nostack, readonly, preserves_flags)) };
     at
 }
 
@@ -646,7 +669,11 @@ impl Drop for Lanes {
     fn drop(&mut self) {
         for l in 0..self.made() {
             let base = self.lane(l) - lane_offset(l);
+            #[cfg(unix)]
+            // SAFETY: the lane was made by `map_lane` (one anonymous mapping).
             unsafe { libc::munmap(base as *mut libc::c_void, LANE_BYTES) };
+            #[cfg(windows)]
+            let _ = pengvin_linux::mem::release(base);
         }
     }
 }

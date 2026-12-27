@@ -3,14 +3,18 @@
 //! value into the second half (at the resource's length, 4 and the value's own offset).
 #![allow(non_snake_case)]
 
+#[cfg(unix)]
 use std::ffi::{c_char, c_void};
+#[cfg(unix)]
 use std::io::Read;
 
+#[cfg(unix)]
 use crate::fail;
-use crate::winerror::{
-    ERROR_BAD_EXE_FORMAT, ERROR_INVALID_PARAMETER, ERROR_RESOURCE_TYPE_NOT_FOUND,
-};
+#[cfg(unix)]
 use crate::thread::set_last_error;
+use crate::winerror::{ERROR_BAD_EXE_FORMAT, ERROR_RESOURCE_TYPE_NOT_FOUND};
+#[cfg(unix)]
+use crate::winerror::ERROR_INVALID_PARAMETER;
 
 const RT_VERSION: u32 = 16;
 const VS_VERSION_INFO: u32 = 1;
@@ -111,6 +115,7 @@ pub fn file_version(file: &[u8]) -> Option<String> {
     Some(format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff))
 }
 
+#[cfg(unix)]
 /// # Safety
 /// `name` is null or a NUL-terminated string.
 unsafe fn read(name: *const c_char) -> Result<Vec<u8>, u32> {
@@ -122,6 +127,7 @@ unsafe fn read(name: *const c_char) -> Result<Vec<u8>, u32> {
     Ok(bytes)
 }
 
+#[cfg(unix)]
 /// # Safety
 /// `file` is null or a NUL-terminated string; `handle` is null or writable.
 pub unsafe extern "win64" fn GetFileVersionInfoSizeA(file: *const c_char, handle: *mut u32) -> u32 {
@@ -139,6 +145,7 @@ pub unsafe extern "win64" fn GetFileVersionInfoSizeA(file: *const c_char, handle
     }
 }
 
+#[cfg(unix)]
 /// # Safety
 /// As [`GetFileVersionInfoSizeA`]; `data` holds `len` bytes.
 pub unsafe extern "win64" fn GetFileVersionInfoA(file: *const c_char, _handle: u32, len: u32, data: *mut c_void) -> i32 {
@@ -170,6 +177,7 @@ pub unsafe extern "win64" fn GetFileVersionInfoA(file: *const c_char, _handle: u
     1
 }
 
+#[cfg(unix)]
 /// # Safety
 /// `block` is what [`GetFileVersionInfoA`] filled, as large as [`GetFileVersionInfoSizeA`] said;
 /// `sub` is null or a NUL-terminated string; `buffer` and `len` are null or writable.
@@ -206,6 +214,7 @@ pub unsafe extern "win64" fn VerQueryValueA(block: *const c_void, sub: *const c_
     1
 }
 
+#[cfg(unix)]
 pub fn resolve(_dll: &str, name: &str) -> Option<usize> {
     Some(match name {
         "GetFileVersionInfoSizeA" => GetFileVersionInfoSizeA as *const () as usize,

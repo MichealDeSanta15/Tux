@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -1037,10 +1038,13 @@ fn open(settings: &Settings, path: &Path, info: &pengvin_pe::ImageInfo) -> Resul
 }
 
 fn create_ledger(path: &Path) -> Result<BufWriter<File>> {
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    // Owner-only permissions are a POSIX mode; on Windows the user's profile directory carries
+    // its own ACL.
+    #[cfg(unix)]
+    options.mode(0o600);
+    options
         .open(path)
         .map(BufWriter::new)
         .with_context(|| format!("creating local ledger {}", path.display()))

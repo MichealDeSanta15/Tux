@@ -25,6 +25,7 @@ pub struct NativeLoadedImage {
 }
 
 impl NativeLoadedImage {
+    #[cfg(unix)]
     pub fn promote_code_pages(&self) {
         use object::pe::IMAGE_SCN_MEM_DISCARDABLE;
         const LARGE_PAGE: usize = 2 << 20;
@@ -55,6 +56,10 @@ impl NativeLoadedImage {
             }
         }
     }
+
+    /// On Windows the OS manages page sizes and large pages; nothing to advise here.
+    #[cfg(windows)]
+    pub fn promote_code_pages(&self) {}
 
     fn export(&self, symbol: &ImportSymbol) -> Option<Result<usize, String>> {
         let found = self.info.exports.iter().find(|e| match symbol {
@@ -88,8 +93,10 @@ static MODULES: Mutex<Vec<Mapped>> = Mutex::new(Vec::new());
 
 static MAIN: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(unix)]
 struct Registry;
 
+#[cfg(unix)]
 impl pengvin_win32::loader::Modules for Registry {
     fn main(&self) -> Option<usize> {
         Some(MAIN.load(Ordering::Acquire)).filter(|&base| base != 0)
@@ -267,6 +274,7 @@ unsafe fn map_bytes(
     let base = reservation.0;
     let image_base = base as *mut u8;
     apply_relocations(image_base, &info, &pe)?;
+    #[cfg(unix)]
     pengvin_win32::loader::set_modules(&Registry);
     // SAFETY: mapped and relocated above; it stays mapped until dropped, which removes it.
     let _ = unsafe { crate::seh::table::add_image(base, info.size_of_image as usize, &name) };
@@ -737,10 +745,13 @@ pub unsafe fn load_late_as(
             unsafe { crate::teb_peb::add_image(dll.image_base as usize, &dll.info)? };
             // Recorded before DllMain below: mods (ViceHook) read their own
             // path in DllMain via GetModuleFileName and assume success.
+            #[cfg(unix)]
             pengvin_win32::loader::register_module_path(
                 dll.image_base as usize,
                 path_of(&dll.name),
             );
+            #[cfg(windows)]
+            let _ = &path_of;
             // SAFETY: bound and still writable; none of its code has run.
             unsafe { crate::console_insn::patch_image(dll.image_base as usize, &dll.info) };
             unsafe {
@@ -776,6 +787,7 @@ pub(crate) fn forget_loaded(base: usize) {
     let _ = MAIN.compare_exchange(base, 0, Ordering::AcqRel, Ordering::Acquire);
     crate::teb_peb::forget_image(base);
     crate::seh::table::remove_base(base);
+    #[cfg(unix)]
     pengvin_win32::loader::forget_module_path(base);
     MODULES
         .lock()

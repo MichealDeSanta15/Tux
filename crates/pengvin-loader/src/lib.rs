@@ -1,11 +1,14 @@
 pub mod after;
+#[cfg_attr(windows, path = "win/console_insn.rs")]
 mod console_insn;
 mod console_insn_decode;
 pub mod counter_polls;
 pub mod detour;
 pub mod replace;
 pub mod near;
+#[cfg_attr(windows, path = "win/title_tls.rs")]
 mod title_tls;
+#[cfg_attr(windows, path = "win/title_read.rs")]
 pub mod title_read;
 pub mod prepare;
 pub mod resolve;
@@ -15,9 +18,12 @@ pub mod crash;
 pub mod prologue;
 
 mod native_loader;
+#[cfg_attr(windows, path = "win/teb_peb.rs")]
 pub mod teb_peb;
+#[cfg_attr(windows, path = "win/seh.rs")]
 mod seh;
 pub use seh::dispatch::{caller, title_callers};
+#[cfg_attr(windows, path = "win/iat_resolver.rs")]
 mod iat_resolver;
 
 pub use console_insn::patch_leaf_clwb;
