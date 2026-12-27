@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use crate::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use pengvin_probe::{Mutex, MutexGuard};
@@ -586,6 +586,7 @@ struct Shown {
 // Pool offsets only grow, even after free. Beyond this prefix reads fall back to pread.
 const POOL_WINDOW: usize = 1 << 40;
 
+#[cfg(unix)]
 struct PoolWindow {
     base: usize,
     reserved: usize,
@@ -593,6 +594,11 @@ struct PoolWindow {
     backed: Vec<Cell<u64>>,
 }
 
+/// On Windows pools have no mapped window in copied mode.
+#[cfg(windows)]
+struct PoolWindow;
+
+#[cfg(unix)]
 impl PoolWindow {
     fn reserve() -> Option<Self> {
         let base = unsafe {
@@ -697,6 +703,7 @@ impl PoolWindow {
     }
 }
 
+#[cfg(unix)]
 impl Drop for PoolWindow {
     fn drop(&mut self) {
         if self.reserved != 0 {
@@ -774,6 +781,7 @@ impl feed::Title for Shown {
         out
     }
 
+    #[cfg(unix)]
     fn read(&self, pool: u64, offset: u64, out: &mut [u8]) -> Result<bool, VkResult> {
         let Some(pool) = self.pools.get(&pool) else {
             return Ok(false);
@@ -800,6 +808,24 @@ impl feed::Title for Shown {
         .map(|()| true)
     }
 
+    /// Pools have no file on Windows: reads come from copies the feed keeps instead.
+    #[cfg(windows)]
+    fn read(&self, pool: u64, _offset: u64, _out: &mut [u8]) -> Result<bool, VkResult> {
+        let _ = self.pools.get(&pool);
+        Ok(false)
+    }
+
+    #[cfg(windows)]
+    fn changed_page_run(
+        &self,
+        _pool: u64,
+        _offset: u64,
+        _max_pages: usize,
+    ) -> Result<feed::PageRun, VkResult> {
+        Ok(feed::PageRun::Fallback)
+    }
+
+    #[cfg(unix)]
     fn changed_page_run(
         &self,
         pool: u64,
@@ -859,6 +885,12 @@ impl feed::Title for Shown {
         })
     }
 
+    #[cfg(windows)]
+    fn read_changed(&self, pool: u64, offset: u64, out: &mut [u8]) -> Result<bool, VkResult> {
+        self.read(pool, offset, out)
+    }
+
+    #[cfg(unix)]
     fn read_changed(&self, pool: u64, offset: u64, out: &mut [u8]) -> Result<bool, VkResult> {
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -887,6 +919,12 @@ impl feed::Title for Shown {
         Ok(true)
     }
 
+    #[cfg(windows)]
+    fn write_pool(&self, _pool: u64, _offset: u64, _bytes: &[u8]) -> Result<bool, VkResult> {
+        Ok(false)
+    }
+
+    #[cfg(unix)]
     fn write_pool(&self, pool: u64, offset: u64, bytes: &[u8]) -> Result<bool, VkResult> {
         let Some(pool) = self.pools.get(&pool) else {
             return Ok(false);
@@ -910,6 +948,14 @@ impl feed::Title for Shown {
         Ok(true)
     }
 
+    #[cfg(windows)]
+    fn sparse_run(&self, pool: u64, offset: u64, end: u64) -> Option<(bool, u64)> {
+        let pool = self.pools.get(&pool)?;
+        let _ = (offset, pool);
+        Some((false, end))
+    }
+
+    #[cfg(unix)]
     fn sparse_run(&self, pool: u64, offset: u64, end: u64) -> Option<(bool, u64)> {
         let pool = self.pools.get(&pool)?;
         if offset >= end || end > pool.bytes {
@@ -965,6 +1011,7 @@ impl feed::Title for Shown {
     }
 }
 
+#[cfg(unix)]
 fn read_full(
     mut out: &mut [u8],
     mut offset: u64,
@@ -986,6 +1033,7 @@ fn read_full(
 
 impl Pool {
     /// Feed offsets are relative to the pool even though CPU mappings use file offsets.
+    #[allow(dead_code)]
     fn file_range(&self, offset: u64, len: usize) -> Result<u64, VkResult> {
         if offset
             .checked_add(len as u64)
@@ -998,6 +1046,34 @@ impl Pool {
 }
 
 impl Shown {
+    /// Windows pools are bookkeeping only until a backing the card can import exists: the pool's
+    /// pages live on the card and the feed copies the title's RAM to and from them.
+    #[cfg(windows)]
+    fn make(&mut self, grain: u64, bytes: u64, pool: &mut u64) -> VkResult {
+        if !grain.is_power_of_two() || grain < PAGE || bytes == 0 || !aligned(bytes) {
+            return VK_ERROR_MEMORY_MAP_FAILED;
+        }
+        let bytes = if self.shared { bytes.next_multiple_of(super::arena::PAGE) } else { bytes };
+        let Some(end) = self.end.checked_add(bytes) else {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        };
+        // SAFETY: a negative descriptor stands for no handle and is never used or closed.
+        let fd = unsafe { <OwnedFd as FromRawFd>::from_raw_fd(-1) };
+        let made = Pool {
+            fd: Arc::new(fd),
+            start: self.end,
+            bytes,
+            grain,
+            home: None,
+        };
+        self.end = end;
+        self.made += 1;
+        self.pools.insert(self.made, made);
+        *pool = self.made;
+        VK_SUCCESS
+    }
+
+    #[cfg(unix)]
     fn make(&mut self, grain: u64, bytes: u64, pool: &mut u64) -> VkResult {
         if !grain.is_power_of_two() || grain < PAGE || bytes == 0 || !aligned(bytes) {
             return VK_ERROR_MEMORY_MAP_FAILED;
@@ -1085,7 +1161,27 @@ impl Shown {
         VK_SUCCESS
     }
 
+    #[cfg(windows)]
+    fn free(&mut self, pool: u64, bound: &mut u32, _punch: bool) -> VkResult {
+        let Some(made) = self.pools.get(&pool) else {
+            return VK_ERROR_MEMORY_MAP_FAILED;
+        };
+        if let Some(page) = self.shown(pool, made.grain).map(|(low, _)| low).min() {
+            *bound = page as u32;
+            return VK_ERROR_MEMORY_MAP_FAILED;
+        }
+        self.last_pool.set(None);
+        let stores = self.stores.len();
+        self.stores.retain(|_, named| *named != pool);
+        if self.stores.len() != stores {
+            self.cpu_generation += 1;
+        }
+        self.pools.remove(&pool);
+        VK_SUCCESS
+    }
+
     /// Without `punch` the pool's pages stay in the file for whoever still holds them.
+    #[cfg(unix)]
     fn free(&mut self, pool: u64, bound: &mut u32, punch: bool) -> VkResult {
         let Some(made) = self.pools.get(&pool) else {
             return VK_ERROR_MEMORY_MAP_FAILED;
@@ -1129,6 +1225,7 @@ impl Shown {
     }
 }
 
+#[allow(dead_code)]
 fn pool_file_error(call: &str, result: VkResult) -> VkResult {
     use std::sync::atomic::{AtomicU64, Ordering};
     static FAILURES: AtomicU64 = AtomicU64::new(0);

@@ -80,6 +80,7 @@ pub mod resource;
 pub mod rt_shadow_unpack;
 pub use pengvin_vk::settings;
 pub mod screens;
+mod fsx;
 mod shot;
 pub mod card_grab;
 pub mod splash;

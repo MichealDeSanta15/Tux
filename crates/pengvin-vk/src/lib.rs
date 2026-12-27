@@ -1,7 +1,8 @@
 #![recursion_limit = "256"]
 
 pub mod console;
-mod dl;
+pub mod dl;
+mod fd;
 pub mod console_side;
 pub mod cpu_only;
 pub mod fast_hash;

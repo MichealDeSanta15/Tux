@@ -566,15 +566,15 @@ pub(in crate::d3d12x) fn recording<T>(run: impl FnOnce() -> T) -> (T, Vec<Key>, 
 }
 
 fn fingerprint(path: &Path) -> Option<[u8; 24]> {
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).ok()?;
     if meta.is_symlink() {
         return None;
     }
+    let id = crate::fsx::identity(&meta);
     let mut out = [0; 24];
-    out[..8].copy_from_slice(&meta.ino().to_le_bytes());
-    out[8..16].copy_from_slice(&meta.mtime().to_le_bytes());
-    out[16..].copy_from_slice(&meta.mtime_nsec().to_le_bytes());
+    out[..8].copy_from_slice(&id.ino.to_le_bytes());
+    out[8..16].copy_from_slice(&id.mtime.to_le_bytes());
+    out[16..].copy_from_slice(&id.mtime_nsec.to_le_bytes());
     Some(out)
 }
 

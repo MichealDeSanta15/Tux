@@ -358,6 +358,12 @@ pub(crate) fn ensure_exit_flush() {
     install_atexit();
 }
 
+/// Registers `callback` with the C runtime's `atexit`; true when registered.
+pub fn atexit(callback: extern "C" fn()) -> bool {
+    // SAFETY: a plain `extern "C" fn()` with 'static lifetime.
+    unsafe { libc_atexit(callback) == 0 }
+}
+
 extern "C" fn atexit_flush() {
     flush_before_exit();
 }

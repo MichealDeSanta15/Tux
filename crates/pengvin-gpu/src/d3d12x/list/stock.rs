@@ -309,7 +309,13 @@ fn resetter() -> bool {
         match pengvin_linux::thread::spawn(pengvin_linux::thread::Class::Io, "list resets", 0, resetting) {
             Ok(worker) => {
                 stock().worker = Some(worker);
-                unsafe { libc::atexit(stop) };
+                #[cfg(unix)]
+                // SAFETY: a plain `extern "C" fn()` with static lifetime.
+                unsafe {
+                    libc::atexit(stop);
+                }
+                #[cfg(windows)]
+                pengvin_linux::sys::atexit(stop);
                 true
             }
             Err(error) => {

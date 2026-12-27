@@ -321,7 +321,11 @@ fn helped() -> bool {
         match pengvin_linux::thread::spawn(pengvin_linux::thread::Class::Present, "pengvin-barriers", 0, playing) {
             Ok(helper) => {
                 *HELPER.lock().unwrap_or_else(|e| e.into_inner()) = Some(helper);
-                if unsafe { libc::atexit(stop) } != 0 {
+                #[cfg(unix)]
+                let registered = unsafe { libc::atexit(stop) == 0 };
+                #[cfg(windows)]
+                let registered = pengvin_linux::sys::atexit(stop);
+                if !registered {
                     tracing::warn!("the thread that records barrier lists is not stopped at exit");
                 }
                 tracing::info!("barrier lists are recorded by a thread of ours");

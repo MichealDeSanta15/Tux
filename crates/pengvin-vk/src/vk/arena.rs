@@ -2,7 +2,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use pengvin_probe::Mutex;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use crate::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1526,10 +1526,11 @@ struct Shown {
     at: usize,
     len: usize,
     /// The file and offset the mapping is of, whose pages are dropped once the memory is freed.
-    punch: Option<(std::sync::Arc<std::os::fd::OwnedFd>, u64)>,
+    punch: Option<(std::sync::Arc<OwnedFd>, u64)>,
 }
 
 impl Shown {
+    #[cfg(unix)]
     fn map(lo: u64, fd: RawFd, start: u64, bytes: usize) -> Result<Self, VkResult> {
         let mapped = unsafe {
             libc::mmap(
@@ -1555,29 +1556,56 @@ impl Shown {
         })
     }
 
+    /// Shared RAM views (importing the title's pages as card memory) use `mmap` of a pool file,
+    /// which has no Windows equivalent yet: heaps stay on the card in copied mode.
+    #[cfg(windows)]
+    fn map(_lo: u64, _fd: RawFd, _start: u64, _bytes: usize) -> Result<Self, VkResult> {
+        Err(VK_ERROR_FEATURE_NOT_PRESENT)
+    }
+
     /// The bytes of the file here that are not in RAM: what an import takes.
+    #[cfg(unix)]
     fn missing(&self) -> usize {
         let page = pengvin_linux::mem::PAGE;
         let mut there = vec![0u8; self.len.div_ceil(page)];
         let told = unsafe { libc::mincore(self.at as *mut std::ffi::c_void, self.len, there.as_mut_ptr()) };
         if told == 0 { there.iter().filter(|&&page| page & 1 == 0).count() * page } else { self.len }
     }
+
+    #[cfg(windows)]
+    fn missing(&self) -> usize {
+        self.len
+    }
 }
 
 /// The RAM to leave for everything else while there is another way: no more than the launcher does.
+#[cfg(unix)]
 fn kept_free() -> usize {
     let ram = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) * libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     (crate::settings::settings().keep_free as usize).min(ram / 8)
 }
 
+#[cfg(windows)]
+fn kept_free() -> usize {
+    let ram = pengvin_linux::mem::total();
+    (crate::settings::settings().keep_free as usize).min(ram / 8)
+}
+
 /// Reserves free addresses for the pages of a card home to leave and come back to. The kernel gives out no address
 /// down there by itself, so nothing else lands where a page is away.
+#[cfg(unix)]
 fn spots(bytes: usize) -> Result<usize, VkResult> {
     static NEXT: AtomicUsize = AtomicUsize::new(1 << 44);
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE;
     let at = NEXT.fetch_add(bytes.next_multiple_of(CHUNK as usize), Ordering::Relaxed);
     let got = unsafe { libc::mmap(at as *mut std::ffi::c_void, bytes, libc::PROT_NONE, flags, -1, 0) };
     if got as usize == at { Ok(at) } else { Err(VK_ERROR_MEMORY_MAP_FAILED) }
+}
+
+/// Card homes are placed by Linux's `MAP_FIXED_NOREPLACE`; Windows does not offer them yet.
+#[cfg(windows)]
+fn spots(_bytes: usize) -> Result<usize, VkResult> {
+    Err(VK_ERROR_FEATURE_NOT_PRESENT)
 }
 
 /// What makes card homes.
@@ -1593,6 +1621,7 @@ struct Homes {
 
 impl Homes {
     /// Zeroed exportable card memory, mapped by the CPU as itself and again as an import of itself.
+    #[cfg(unix)]
     fn make(&self, kind: u32, bytes: u64) -> Result<CardHome, VkResult> {
         let flags = VkMemoryAllocateFlagsInfo {
             sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
@@ -1625,6 +1654,14 @@ impl Homes {
         }
     }
 
+    /// Card homes need opaque-fd aliases of the same memory, which Windows' Vulkan does not
+    /// provide here yet.
+    #[cfg(windows)]
+    fn make(&self, _kind: u32, _bytes: u64) -> Result<CardHome, VkResult> {
+        Err(VK_ERROR_FEATURE_NOT_PRESENT)
+    }
+
+    #[cfg(unix)]
     fn mapped_home(&self, kind: u32, bytes: u64, next: *const std::ffi::c_void, imported: Option<OwnedFd>, place: Option<usize>) -> Result<(VkDeviceMemory, usize), VkResult> {
         let info = VkMemoryAllocateInfo {
             sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -1669,6 +1706,7 @@ impl Homes {
         Ok((memory, at as usize))
     }
 
+    #[cfg(unix)]
     fn memory_fd(&self, memory: VkDeviceMemory) -> Result<OwnedFd, VkResult> {
         let get = self.get_memory_fd.ok_or(VK_ERROR_FEATURE_NOT_PRESENT)?;
         let asked = VkMemoryGetFdInfoKHR {
@@ -1706,7 +1744,7 @@ impl VkCard {
     /// read it in work given before, so it is released once the semaphores reach `after`, or
     /// when the device goes if `after` is unknown; `punch`'s pages are dropped only then. False
     /// if no heap is shown there.
-    fn hide_from_host(&mut self, at: u64, after: Option<Vec<(VkSemaphore, u64)>>, punch: Option<(std::sync::Arc<std::os::fd::OwnedFd>, u64)>) -> bool {
+    fn hide_from_host(&mut self, at: u64, after: Option<Vec<(VkSemaphore, u64)>>, punch: Option<(std::sync::Arc<OwnedFd>, u64)>) -> bool {
         let Ok(lo) = self.offset(at) else {
             return false;
         };
@@ -1760,7 +1798,8 @@ impl VkCard {
 
     /// Shows `len` bytes of `fd` from `start` at `at`, all in a hole and in no other heap shown
     /// there; the card then reads and writes them in RAM, where the CPU sees them at once.
-    fn show_from_host(&mut self, at: u64, len: u64, fd: std::os::fd::RawFd, start: u64) -> Result<(), VkResult> {
+    #[cfg(unix)]
+    fn show_from_host(&mut self, at: u64, len: u64, fd: RawFd, start: u64) -> Result<(), VkResult> {
         let unsupported = VK_ERROR_FEATURE_NOT_PRESENT;
         let lo = self.offset(at)?;
         let end = lo.checked_add(len).ok_or(unsupported)?;
@@ -1782,12 +1821,18 @@ impl VkCard {
         shown
     }
 
+    /// Importing a RAM mapping as card memory is not available on Windows yet.
+    #[cfg(windows)]
+    fn show_from_host(&mut self, _at: u64, _len: u64, _fd: RawFd, _start: u64) -> Result<(), VkResult> {
+        Err(VK_ERROR_FEATURE_NOT_PRESENT)
+    }
+
     fn show_cleared(
         &mut self,
         lo: u64,
         len: u64,
         bytes: usize,
-        fd: std::os::fd::RawFd,
+        fd: RawFd,
         start: u64,
         query: PFN_vkGetMemoryHostPointerPropertiesEXT,
     ) -> Result<(), VkResult> {
@@ -2050,6 +2095,7 @@ impl VkCard {
     }
 
     /// The driver can read the mapping until the memory imported from it is freed.
+    #[cfg(unix)]
     fn release(&self, shown: Shown) {
         if shown.buffer != VK_NULL_HANDLE {
             unsafe { (self.destroy_buffer)(self.device, shown.buffer, std::ptr::null()) };
@@ -2059,7 +2105,6 @@ impl VkCard {
         }
         unsafe { libc::munmap(shown.at as *mut std::ffi::c_void, shown.len) };
         if let Some((fd, start)) = shown.punch {
-            use std::os::fd::AsRawFd;
             // SAFETY: the range is the freed pool's own; nothing maps or imports it any more.
             let punched = unsafe {
                 libc::fallocate(
@@ -2072,6 +2117,16 @@ impl VkCard {
             if punched != 0 {
                 tracing::warn!(error = %std::io::Error::last_os_error(), "a freed heap's RAM was not given back");
             }
+        }
+    }
+
+    #[cfg(windows)]
+    fn release(&self, shown: Shown) {
+        if shown.buffer != VK_NULL_HANDLE {
+            unsafe { (self.destroy_buffer)(self.device, shown.buffer, std::ptr::null()) };
+        }
+        if shown.memory != VK_NULL_HANDLE {
+            unsafe { (self.free_memory)(self.device, shown.memory, std::ptr::null()) };
         }
     }
 
@@ -2810,12 +2865,12 @@ impl Arena<VkCard> {
     }
 
     /// [`VkCard::show_from_host`], for the title addresses `at..at + len`.
-    pub fn show_from_host(&self, at: u64, len: u64, fd: std::os::fd::RawFd, start: u64) -> Result<(), VkResult> {
+    pub fn show_from_host(&self, at: u64, len: u64, fd: RawFd, start: u64) -> Result<(), VkResult> {
         self.inner().card.show_from_host(at, len, fd, start)
     }
 
     /// [`VkCard::hide_from_host`].
-    pub fn hide_from_host(&self, at: u64, after: Option<Vec<(VkSemaphore, u64)>>, punch: Option<(std::sync::Arc<std::os::fd::OwnedFd>, u64)>) -> bool {
+    pub fn hide_from_host(&self, at: u64, after: Option<Vec<(VkSemaphore, u64)>>, punch: Option<(std::sync::Arc<OwnedFd>, u64)>) -> bool {
         self.inner().card.hide_from_host(at, after, punch)
     }
 
@@ -3671,3 +3726,4 @@ pub(super) mod tests {
         assert_eq!(t.counts(), (0, free_after_first + 1, 0));
     }
 }
+

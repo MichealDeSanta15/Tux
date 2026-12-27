@@ -295,7 +295,8 @@ const _: () = assert!(BLOCKS_PER_SLAB <= u32::BITS, "a bit of `Slab::faulted` pe
 /// A page of the CPU mapping: the unit of its first-touch faults.
 const PAGE: usize = 4 << 10;
 
-/// This thread's minor page faults so far (`getrusage(RUSAGE_THREAD)`); 0 if the call fails.
+/// This thread's minor page faults so far (`getrusage(RUSAGE_THREAD)`); 0 if unavailable.
+#[cfg(unix)]
 fn minor_faults() -> u64 {
     // SAFETY: an all-zero `rusage` is valid, and `getrusage` only writes it.
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
@@ -304,6 +305,11 @@ fn minor_faults() -> u64 {
         return 0;
     }
     u.ru_minflt as u64
+}
+
+#[cfg(not(unix))]
+fn minor_faults() -> u64 {
+    0
 }
 
 /// Reads one byte of each page of `[at, at + len)`, lowest first, so the whole CPU mapping is

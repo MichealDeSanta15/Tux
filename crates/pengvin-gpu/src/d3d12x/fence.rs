@@ -227,11 +227,15 @@ fn watcher() -> Option<&'static Watcher> {
             let wake = vk.ctx.create_timeline_semaphore(0).ok()?;
             match pengvin_linux::thread::spawn(pengvin_linux::thread::Class::Present, "pengvin-fences", 0, watch_loop) {
                 Ok(handle) => {
-                    // SAFETY: `stop_watcher_at_exit` has C linkage and joins the watcher thread
-                    // before process teardown unloads the Vulkan driver.
+                    // `stop_watcher_at_exit` has C linkage and joins the watcher thread before
+                    // process teardown unloads the Vulkan driver.
+                    #[cfg(unix)]
+                    // SAFETY: a plain `extern "C" fn()` with static lifetime.
                     unsafe {
                         libc::atexit(stop_watcher_at_exit);
                     }
+                    #[cfg(windows)]
+                    pengvin_linux::sys::atexit(stop_watcher_at_exit);
                     Some(Watcher {
                         state: Mutex::new(WatchState::default()),
                         incoming: Mutex::new(Vec::new()),

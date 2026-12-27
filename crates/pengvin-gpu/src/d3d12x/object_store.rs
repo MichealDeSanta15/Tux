@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -947,7 +946,7 @@ fn hold_directory(path: &Path) -> std::io::Result<File> {
             result => result?,
         };
         file.lock_shared()?;
-        if file.metadata()?.nlink() != 0 {
+        if crate::fsx::nlink(&file.metadata()?) != 0 {
             return Ok(file);
         }
     }
@@ -956,7 +955,7 @@ fn hold_directory(path: &Path) -> std::io::Result<File> {
 fn idle_directory(dir: &Path) -> Option<File> {
     let file = File::open(dir).ok()?;
     file.try_lock().ok()?;
-    (file.metadata().ok()?.nlink() != 0).then_some(file)
+    (crate::fsx::nlink(&file.metadata().ok()?) != 0).then_some(file)
 }
 
 pub(crate) fn resolve_object_store_dir() -> PathBuf {
@@ -1185,3 +1184,4 @@ mod tests {
         }
     }
 }
+

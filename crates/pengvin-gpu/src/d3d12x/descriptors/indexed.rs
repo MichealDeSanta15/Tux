@@ -1605,9 +1605,8 @@ fn whole(data: &[u8]) -> bool {
 }
 
 fn checkpoint(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
-    use std::os::unix::fs::FileExt;
     let mut bytes = vec![0; file.metadata()?.len() as usize];
-    file.read_exact_at(&mut bytes, 0)?;
+    crate::fsx::read_exact_at(file, &mut bytes, 0)?;
     let mut copy = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     copy.write_all(blake3::hash(&bytes).as_bytes())?;
     copy.write_all(&bytes)?;

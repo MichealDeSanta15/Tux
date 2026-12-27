@@ -176,26 +176,15 @@ fn lib() -> Result<&'static Lib, String> {
 }
 
 pub(super) fn symbols(path: &Path) -> Result<impl Fn(&CStr) -> Result<*mut c_void, String> + '_, String> {
-    let c_path = CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|why| format!("{}: {why}", path.display()))?;
-    // SAFETY: dlopen of a path; the handle is kept for the process's life.
-    let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    // The handle is kept for the process's life.
+    let handle = pengvin_vk::dl::open(path.as_os_str());
     if handle.is_null() {
-        // SAFETY: dlerror's message, read right after the failed call.
-        let why = unsafe { libc::dlerror() };
-        let why = if why.is_null() {
-            String::from("not loaded")
-        } else {
-            // SAFETY: as above, NUL-terminated.
-            unsafe { CStr::from_ptr(why) }
-                .to_string_lossy()
-                .into_owned()
-        };
-        return Err(format!("{}: {why}", path.display()));
+        return Err(format!("{}: {}", path.display(), pengvin_vk::dl::error()));
     }
+    let handle = handle as usize;
     Ok(move |name: &CStr| {
         // SAFETY: a symbol of the library just opened.
-        let at = unsafe { libc::dlsym(handle, name.as_ptr()) };
+        let at = unsafe { pengvin_vk::dl::symbol(handle as *mut std::ffi::c_void, name) };
         (!at.is_null())
             .then_some(at)
             .ok_or_else(|| format!("{} has no {}", path.display(), name.to_string_lossy()))

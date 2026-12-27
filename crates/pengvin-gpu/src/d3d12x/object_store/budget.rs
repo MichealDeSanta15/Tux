@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -128,7 +127,7 @@ pub(super) fn prune(base: &Path, open: &[String], limit: u64, current: Option<Ac
         }
         let mut pending = dirs.clone();
         while let Some(path) = pending.pop() {
-            let recent = path.metadata().map_or(0, |m| m.mtime().max(0) as u64);
+            let recent = path.metadata().map_or(0, |m| crate::fsx::mtime(&m).max(0) as u64);
             for entry in path.read_dir().into_iter().flatten().flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.is_dir() {
@@ -143,8 +142,8 @@ pub(super) fn prune(base: &Path, open: &[String], limit: u64, current: Option<Ac
                 if ext != "sobj" && ext != "zst" {
                     continue;
                 }
-                let group = groups.entry((meta.dev(), meta.ino())).or_insert_with(|| {
-                    let bytes = meta.blocks() * 512;
+                let group = groups.entry(crate::fsx::dev_ino(&meta)).or_insert_with(|| {
+                    let bytes = crate::fsx::blocks(&meta) * 512;
                     total += bytes;
                     Group {
                         bytes,
@@ -156,7 +155,7 @@ pub(super) fn prune(base: &Path, open: &[String], limit: u64, current: Option<Ac
                     .and_then(|s| s.to_str())
                     .and_then(|s| blake3::Hash::from_hex(s).ok());
                 let (used, cost, hits) = key.and_then(|key| stats.get(key.as_bytes()).copied()).unwrap_or((
-                    meta.mtime().max(0) as u64,
+                    crate::fsx::mtime(&meta).max(0) as u64,
                     0,
                     0,
                 ));
@@ -234,3 +233,4 @@ pub(super) fn prune(base: &Path, open: &[String], limit: u64, current: Option<Ac
     catalog::discard_missing(base, &removed);
     tracing::info!(bytes = total, limit, evicted = removed.len(), "shader cache trimmed");
 }
+

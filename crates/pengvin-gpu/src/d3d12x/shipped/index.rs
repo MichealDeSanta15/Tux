@@ -5,7 +5,6 @@ use super::{
 };
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,14 +20,15 @@ const VERSION: &[u8; 8] = b"PVSHDB02";
 fn identity(m: &Metadata) -> Key {
     let mut h = blake3::Hasher::new();
     h.update(VERSION);
+    let id = crate::fsx::identity(m);
     for n in [
-        m.dev(),
-        m.ino(),
+        id.dev,
+        id.ino,
         m.len(),
-        m.ctime() as u64,
-        m.ctime_nsec() as u64,
-        m.mtime() as u64,
-        m.mtime_nsec() as u64,
+        id.ctime as u64,
+        id.ctime_nsec as u64,
+        id.mtime as u64,
+        id.mtime_nsec as u64,
     ] {
         h.update(&n.to_le_bytes());
     }
@@ -51,8 +51,7 @@ impl Window<'_> {
         if at < self.offset || at + remaining.min(2 * CHUNK) > self.offset + self.bytes.len() {
             self.offset = at;
             self.bytes.resize(remaining.min(2 << 20), 0);
-            self.file
-                .read_exact_at(&mut self.bytes, at as u64)
+            crate::fsx::read_exact_at(self.file, &mut self.bytes, at as u64)
                 .map_err(|e| e.to_string())?;
         }
         Ok(&self.bytes[at - self.offset..])
@@ -118,8 +117,7 @@ impl Pages {
         page.data
             .get_or_init(|| {
                 let mut input = vec![0; page.len];
-                self.file
-                    .read_exact_at(&mut input, page.offset)
+                crate::fsx::read_exact_at(&self.file, &mut input, page.offset)
                     .map_err(|e| e.to_string())?;
                 let mut data = vec![0; CHUNK.min(self.total - number * CHUNK)];
                 let used = block(&input, page.offset as usize, &mut data)?;
@@ -166,7 +164,7 @@ impl Pages {
             return None;
         }
         let mut bytes = vec![0; len];
-        index.read_exact_at(&mut bytes, 0).ok()?;
+        crate::fsx::read_exact_at(&index, &mut bytes, 0).ok()?;
         let (digest, data) = bytes.split_first_chunk::<32>()?;
         if data.get(..32)? != stamp || blake3::hash(data).as_bytes() != digest {
             return None;
@@ -350,3 +348,4 @@ impl Shipped {
         Ok((db, (graphics, compute)))
     }
 }
+
