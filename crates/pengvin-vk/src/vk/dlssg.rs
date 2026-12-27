@@ -19,6 +19,7 @@ pub mod apex;
 pub mod capture;
 mod cut;
 mod edge_guard;
+#[cfg(unix)]
 mod nvml;
 mod rain;
 pub mod replay;
@@ -687,20 +688,12 @@ struct Library {
 }
 
 fn dl_error() -> String {
-    // SAFETY: dlerror's message, NUL-terminated, or null.
-    let e = unsafe { libc::dlerror() };
-    if e.is_null() {
-        "unknown".into()
-    } else {
-        // SAFETY: as above.
-        unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
-    }
+    crate::dl::error()
 }
 
 pub(super) fn open(path: &Path) -> Result<*mut c_void, String> {
-    let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|why| format!("{}: {why}", path.display()))?;
-    // SAFETY: a NUL-terminated path; the library stays loaded for the process.
-    let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    // The library stays loaded for the process.
+    let h = crate::dl::open(path.as_os_str());
     if h.is_null() { Err(format!("{}: {}", path.display(), dl_error())) } else { Ok(h) }
 }
 
@@ -709,7 +702,7 @@ pub(super) fn open(path: &Path) -> Result<*mut c_void, String> {
 pub(super) unsafe fn symbol<T: Copy>(h: *mut c_void, name: &CStr) -> Result<T, String> {
     debug_assert_eq!(size_of::<T>(), size_of::<usize>());
     // SAFETY: a loaded library and a NUL-terminated name.
-    let f = unsafe { libc::dlsym(h, name.as_ptr()) };
+    let f = unsafe { crate::dl::symbol(h, name) };
     if f.is_null() {
         return Err(format!("no {} in the library", name.to_string_lossy()));
     }
@@ -733,15 +726,20 @@ fn load(ctx: &'static VkContext, folder: &Path) -> Result<Library, String> {
         return Err(format!("DLSS-G needs scalar kernels for {}; run pengvin setup dlssg", ctx.device_name));
     }
     let nvml_path = folder.join(NVML);
-    let nvml = open(&nvml_path).map_err(|e| format!("the NVML stand-in ({e}); cargo build -r -p pengvin-nvml makes it"))?;
-    // SAFETY: the stand-in's setter, by its C signature.
-    let set_uuid: SetUuid = unsafe { symbol(nvml, c"pengvin_nvml_stub_set_uuid") }
-        .map_err(|e| format!("{}: {e} (not the pengvin-nvml crate's build)", nvml_path.display()))?;
     let uuid = ctx.device_uuid;
-    // SAFETY: 16 bytes.
-    unsafe { set_uuid(uuid.as_ptr()) };
+    // The NVML stand-in is a Linux interposer; Windows' NGX loads NVML natively.
+    #[cfg(unix)]
+    {
+        let nvml = open(&nvml_path).map_err(|e| format!("the NVML stand-in ({e}); cargo build -r -p pengvin-nvml makes it"))?;
+        // SAFETY: the stand-in's setter, by its C signature.
+        let set_uuid: SetUuid = unsafe { symbol(nvml, c"pengvin_nvml_stub_set_uuid") }
+            .map_err(|e| format!("{}: {e} (not the pengvin-nvml crate's build)", nvml_path.display()))?;
+        // SAFETY: 16 bytes.
+        unsafe { set_uuid(uuid.as_ptr()) };
+    }
     let path = library_in(folder).ok_or_else(|| format!("no {LIBRARY_NAME} in {}", folder.display()))?;
     let lib = open(&path)?;
+    #[cfg(unix)]
     if ctx.properties.vendor_id == pengvin_core::gpu::NVIDIA && STAND_IN.on() {
         nvml::answer(lib, &nvml_path)?;
     }

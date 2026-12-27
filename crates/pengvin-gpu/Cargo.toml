@@ -18,7 +18,6 @@ libdeflater.workspace = true
 blake3.workspace = true
 iced-x86.workspace = true
 sha2.workspace = true
-libc.workspace = true
 tracing.workspace = true
 pengvin-core.workspace = true
 pengvin-vk.workspace = true
@@ -26,7 +25,6 @@ serde.workspace = true
 serde_json = { workspace = true, optional = true }
 smallvec.workspace = true
 pengvin-formats.workspace = true
-pengvin-linux.workspace = true
 pengvin-mod.workspace = true
 pengvin-shader.workspace = true
 pengvin-win32.workspace = true
@@ -34,16 +32,23 @@ zlib-rs.workspace = true
 resvg.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+pengvin-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+pengvin-windows.workspace = true
+
 [build-dependencies]
 jobserver = "0.1.35"
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
 pengvin-game = { workspace = true, features = ["testing"] }
 
 [features]
 # Debugging switches (frame capture, the host debug layer, per-draw data).
-diagnostics = ["frame-work", "pengvin-linux/diagnostics", "pengvin-vk/diagnostics"]
+diagnostics = ["frame-work", "pengvin-linux/diagnostics", "pengvin-windows/diagnostics", "pengvin-vk/diagnostics"]
 frame-work = ["dep:serde_json", "pengvin-vk/frame-work"]
 # `translation_dump --tally`: the translation counts its SPIR-V by GFX op and helper (`pengvin_shader::spirv::op_tally`).
 op-tally = ["pengvin-shader/op-tally"]

@@ -20,6 +20,10 @@ use pace::{Card, Pace};
 pub mod arena;
 pub mod bind_stats;
 pub(crate) mod binds;
+#[cfg(unix)]
+mod dense;
+#[cfg(windows)]
+#[path = "um/dense_windows.rs"]
 mod dense;
 pub mod nvk;
 mod pace;
@@ -1326,7 +1330,7 @@ impl Homes {
                 let (from, to, bytes) = (lo + run[0], spot + run[0], run.len() * K64);
                 let moved = move_pages(from, to, bytes);
                 // Whole mappings by now, so there is none to split and no reason to refuse.
-                if moved != 0 && unsafe { libc::mprotect(to as *mut c_void, moved, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
+                if moved != 0 && !make_writable(to, moved) {
                     let why = std::io::Error::last_os_error();
                     tracing::error!(%why, "unified memory: a card page cannot be written in its spot");
                 }
@@ -1837,24 +1841,24 @@ fn pool_leaving(bytes: u64, combined: bool, paged: bool, spare: u64, origin: Ori
     Some((id, cpu))
 }
 
+/// Whether `[at, at + len)` outside the table can be made readable and writable.
+#[cfg(unix)]
+fn make_writable(at: usize, len: usize) -> bool {
+    // SAFETY: an address range of ours.
+    unsafe { libc::mprotect(at as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE) == 0 }
+}
+
+#[cfg(windows)]
+fn make_writable(_at: usize, _len: usize) -> bool {
+    true
+}
+
 pub fn plain_pool(bytes: u64, origin: Origin) -> Option<(u32, usize)> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let um = get().filter(|um| tight_ram_side(um))?;
-    let file = pengvin_linux::sys::memfd(c"title pages", libc::MFD_CLOEXEC, bytes as usize)
+    let store = pengvin_linux::mem::ram(bytes as usize, true)
         .inspect_err(|why| tracing::warn!(mb = bytes >> 20, %why, "unified memory: no RAM apart from the card for title pages"))
         .ok()?;
-    let store = pengvin_linux::mem::store(pengvin_linux::mem::Pages {
-        kind: pengvin_linux::mem::Kind::Ram,
-        fd: std::os::fd::IntoRawFd::into_raw_fd(file),
-        ours: true,
-        bytes: bytes as usize,
-        grain: bytes.next_power_of_two() as usize,
-        offsets: vec![Some(0)],
-        whole: false,
-        window: true,
-        homed: false,
-    })
-    .ok()?;
     let Some(cpu) = pengvin_linux::mem::window(store) else {
         let _ = pengvin_linux::mem::close(store);
         return None;

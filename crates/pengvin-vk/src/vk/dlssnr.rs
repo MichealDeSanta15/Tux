@@ -4,7 +4,6 @@
 
 use pengvin_probe::{Mutex, MutexGuard};
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +17,10 @@ use super::ffi::*;
 
 mod hdr;
 
+#[cfg(unix)]
 pub const LIBRARY: &str = "libpengvin-dlssnr.so";
+#[cfg(windows)]
+pub const LIBRARY: &str = "pengvin-dlssnr.dll";
 pub const RELEASE: &str = "0.1.1-alpha-hotfix";
 pub const MODEL_SMALL: &str = "CC_SMALL_FP8.bin";
 pub const MODEL_SMALL_OPTIMIZED: &str = "CC_SMALL_FP8_OPTIMIZED.bin";
@@ -423,36 +425,26 @@ struct Library(NonNull<c_void>);
 
 impl Library {
     fn open(root: &Path) -> Result<Self, String> {
-        let path = CString::new(root.join(LIBRARY).as_os_str().as_bytes())
-            .map_err(|why| why.to_string())?;
         // SAFETY: the absolute path names the optional adapter built by setup.
-        NonNull::new(unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) })
+        NonNull::new(crate::dl::open(root.join(LIBRARY).as_os_str()))
             .map(Self)
             .ok_or_else(dl_error)
     }
 
     fn symbol(&self, name: &CStr) -> Result<NonNull<c_void>, String> {
         // SAFETY: this library stays loaded while its functions are in use.
-        NonNull::new(unsafe { libc::dlsym(self.0.as_ptr(), name.as_ptr()) }).ok_or_else(dl_error)
+        NonNull::new(unsafe { crate::dl::symbol(self.0.as_ptr(), name) }).ok_or_else(dl_error)
     }
 }
 
 impl Drop for Library {
     fn drop(&mut self) {
-        unsafe { libc::dlclose(self.0.as_ptr()) };
+        crate::dl::close(self.0.as_ptr());
     }
 }
 
 fn dl_error() -> String {
-    // SAFETY: dlerror returns a null pointer or a thread-local, terminated string.
-    let error = unsafe { libc::dlerror() };
-    if error.is_null() {
-        "native adapter could not be loaded".into()
-    } else {
-        unsafe { CStr::from_ptr(error) }
-            .to_string_lossy()
-            .into_owned()
-    }
+    crate::dl::error()
 }
 
 fn message(error: &[c_char; 512]) -> String {
@@ -666,7 +658,7 @@ impl Runtime {
                 std::mem::transmute(library.symbol(c"pengvin_dlssnr_destroy_v1")?.as_ptr()),
             )
         };
-        let path = CString::new(root.as_os_str().as_bytes()).map_err(|why| why.to_string())?;
+        let path = CString::new(root.as_os_str().as_encoded_bytes()).map_err(|why| why.to_string())?;
         let (format, hdr) = match format {
             VK_FORMAT_A2B10G10R10_UNORM_PACK32 | VK_FORMAT_A2R10G10B10_UNORM_PACK32 => (
                 VK_FORMAT_R8G8B8A8_UNORM,

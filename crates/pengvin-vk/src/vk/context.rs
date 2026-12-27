@@ -499,6 +499,7 @@ impl Drop for Pending {
     }
 }
 
+#[cfg(unix)]
 fn async_reprojection_loaded() -> bool {
     unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _: usize, _: *mut c_void) -> libc::c_int {
         let name = unsafe { (*info).dlpi_name };
@@ -509,6 +510,12 @@ fn async_reprojection_loaded() -> bool {
         i32::from(path.rsplit(|&b| b == b'/').next() == Some(b"libasync_reproj_layer.so"))
     }
     unsafe { libc::dl_iterate_phdr(Some(visit), std::ptr::null_mut()) != 0 }
+}
+
+/// The Linux layer-detection below is not meaningful on Windows.
+#[cfg(windows)]
+fn async_reprojection_loaded() -> bool {
+    false
 }
 
 fn driver_version(id: vk::DriverId, version: u32) -> (&'static str, String) {
@@ -576,6 +583,7 @@ fn loaded_dso_is_overlay(base: &str, exports_vk_layer_negotiate: bool) -> bool {
 
 /// Detects whether a Vulkan graphics overlay or unknown present-intercepting layer is loaded in
 /// this process (e.g. MangoHud, Steam overlay, OBS vkcapture, vkBasalt, Mesa overlay).
+#[cfg(unix)]
 fn detect_present_overlay(present_fn: Option<PFN_vkQueuePresentKHR>) -> Option<String> {
     if let Some(f) = present_fn {
         let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
@@ -617,6 +625,11 @@ fn detect_present_overlay(present_fn: Option<PFN_vkQueuePresentKHR>) -> Option<S
             return Some(base.to_owned());
         }
     }
+    None
+}
+
+#[cfg(windows)]
+fn detect_present_overlay(_present_fn: Option<PFN_vkQueuePresentKHR>) -> Option<String> {
     None
 }
 
@@ -884,6 +897,10 @@ impl VkContext {
         }
         if has_surface && avail_inst_exts.contains_key("VK_KHR_wayland_surface") {
             enabled_inst_exts.push(c"VK_KHR_wayland_surface".as_ptr());
+        }
+        #[cfg(windows)]
+        if has_surface && avail_inst_exts.contains_key("VK_KHR_win32_surface") {
+            enabled_inst_exts.push(c"VK_KHR_win32_surface".as_ptr());
         }
         if avail_inst_exts.contains_key("VK_EXT_debug_utils") {
             enabled_inst_exts.push(c"VK_EXT_debug_utils".as_ptr());
@@ -3617,12 +3634,16 @@ pub fn watch_addresses(notes: std::fs::File) {
     connect_address_watch();
 }
 
+#[cfg(unix)]
 fn connect_address_watch() {
     use std::os::fd::AsRawFd;
     if let (Some(&(device, watch)), Some(file)) = (ADDRESS_WATCH.get(), ADDRESS_NOTES.get()) {
         unsafe { watch(device, file.as_raw_fd()) };
     }
 }
+
+#[cfg(windows)]
+fn connect_address_watch() {}
 
 type Faults = (Vec<(u32, u64)>, Vec<(u64, u64)>);
 

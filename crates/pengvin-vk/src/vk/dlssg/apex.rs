@@ -56,10 +56,26 @@ impl Held {
     }
 }
 
+fn free_raw(memory: *mut c_void) {
+    #[cfg(unix)]
+    // SAFETY: the DLL allocated it with the C allocator.
+    unsafe { libc::free(memory) };
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHeap() -> *mut c_void;
+            fn HeapFree(heap: *mut c_void, flags: u32, memory: *mut c_void) -> i32;
+        }
+        // SAFETY: the DLL allocated it from the process heap.
+        unsafe { HeapFree(GetProcessHeap(), 0, memory) };
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         for memory in HELD.take().into_iter().flatten() {
-            unsafe { libc::free(memory) };
+            free_raw(memory);
         }
     }
 }
@@ -67,7 +83,7 @@ impl Drop for Held {
 pub unsafe fn free(memory: *mut c_void) {
     let held = HELD.with_borrow_mut(|held| held.as_mut().map(|held| held.push(memory)));
     if held.is_none() {
-        unsafe { libc::free(memory) };
+        free_raw(memory);
     }
 }
 

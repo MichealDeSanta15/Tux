@@ -635,6 +635,12 @@ pub(crate) struct CpuSampler {
 }
 
 impl CpuSampler {
+    #[cfg(windows)]
+    pub(crate) fn read(&mut self) -> Option<Cpu> {
+        None
+    }
+
+    #[cfg(unix)]
     pub(crate) fn read(&mut self) -> Option<Cpu> {
         static HZ: OnceLock<i64> = OnceLock::new();
         let hz = *HZ.get_or_init(|| unsafe { libc::sysconf(libc::_SC_CLK_TCK) });

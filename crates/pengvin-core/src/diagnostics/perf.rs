@@ -1,7 +1,7 @@
 pub mod bins;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod shared;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod title;
 
 use schemars::JsonSchema;
@@ -595,3 +595,4 @@ pub fn confidence(matched: u32, of: u32) -> Confidence {
         Confidence::Low
     }
 }
+

@@ -2232,8 +2232,12 @@ impl VkBackend {
             && let Some(native) = pengvin_win32::window::title_window()
         {
             let (key, kind) = match native {
+                #[cfg(unix)]
                 pengvin_win32::window::NativeWindow::Wayland { surface, .. } => (surface as usize, "Wayland"),
+                #[cfg(unix)]
                 pengvin_win32::window::NativeWindow::X11 { window, .. } => (window as usize, "X11"),
+                #[cfg(windows)]
+                pengvin_win32::window::NativeWindow::Win32 { hwnd } => (hwnd as usize, "Win32"),
             };
             if !guard.begin_bind(key, std::time::Instant::now()) {
                 return None;

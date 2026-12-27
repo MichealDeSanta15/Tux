@@ -1380,7 +1380,11 @@ fn crewed() -> bool {
             }
         }
         let crew = line().crew.len();
-        if crew != 0 && unsafe { libc::atexit(stop) } != 0 {
+        #[cfg(unix)]
+        let registered = unsafe { libc::atexit(stop) == 0 };
+        #[cfg(windows)]
+        let registered = pengvin_linux::sys::atexit(stop);
+        if crew != 0 && !registered {
             tracing::warn!("the threads that play recorded lists are not stopped at exit");
         }
         tracing::info!(

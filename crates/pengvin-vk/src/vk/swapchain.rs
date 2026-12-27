@@ -202,9 +202,13 @@ impl Surface {
         if ctx.inst.destroy_surface_khr.is_none() {
             return Err(VkError::Unsupported("vkDestroySurfaceKHR is missing".into()));
         }
+        #[cfg(unix)]
         let wayland = matches!(window, NativeWindow::Wayland { .. });
+        #[cfg(windows)]
+        let wayland = false;
         let mut handle = VK_NULL_HANDLE;
         match window {
+            #[cfg(unix)]
             NativeWindow::Wayland { display, surface } => {
                 let create = ctx.inst.create_wayland_surface_khr.ok_or_else(|| {
                     VkError::Unsupported("VK_KHR_wayland_surface not enabled on VkInstance".into())
@@ -221,6 +225,7 @@ impl Surface {
                     create(ctx.instance, &ci, std::ptr::null(), &mut handle)
                 })?;
             }
+            #[cfg(unix)]
             NativeWindow::X11 { connection, window } => {
                 let create = ctx.inst.create_xcb_surface_khr.ok_or_else(|| {
                     VkError::Unsupported("VK_KHR_xcb_surface not enabled on VkInstance".into())
@@ -234,6 +239,25 @@ impl Surface {
                 };
                 // SAFETY: the display's live xcb connection and a window of it, which outlive the Vulkan surface.
                 VkError::check("vkCreateXcbSurfaceKHR", unsafe {
+                    create(ctx.instance, &ci, std::ptr::null(), &mut handle)
+                })?;
+            }
+            #[cfg(windows)]
+            NativeWindow::Win32 { hwnd } => {
+                let create = ctx.inst.create_win32_surface_khr.ok_or_else(|| {
+                    VkError::Unsupported("VK_KHR_win32_surface not enabled on VkInstance".into())
+                })?;
+                // SAFETY: null asks for this module's HINSTANCE.
+                let hinstance = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
+                let ci = VkWin32SurfaceCreateInfoKHR {
+                    sType: VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+                    pNext: std::ptr::null(),
+                    flags: 0,
+                    hinstance: hinstance.cast(),
+                    hwnd,
+                };
+                // SAFETY: the title's live HWND and this module's HINSTANCE.
+                VkError::check("vkCreateWin32SurfaceKHR", unsafe {
                     create(ctx.instance, &ci, std::ptr::null(), &mut handle)
                 })?;
             }

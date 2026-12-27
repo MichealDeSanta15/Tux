@@ -10,6 +10,7 @@ macro_rules! resolve_exports {
     };
 }
 
+#[allow(unused_macros)]
 macro_rules! stubs {
     ($(
         $(#[$meta:meta])*
@@ -23,6 +24,7 @@ macro_rules! stubs {
     )+};
 }
 
+#[allow(unused_macros)]
 macro_rules! text_pairs {
     ($vis:vis type Ansi = $byte:ty; $(
         $(#[$meta:meta])*
@@ -53,6 +55,7 @@ macro_rules! text_pairs {
     };
 }
 
+#[allow(unused_macros)]
 macro_rules! aligned_trampolines {
     ($($trampoline:ident => $function:ident($stack_args:literal)),+ $(,)?) => {
         $(
@@ -124,51 +127,137 @@ pub(crate) unsafe fn put<T>(out: *mut T, value: T) {
     }
 }
 
+#[cfg(unix)]
 pub mod owner;
-
+#[cfg(unix)]
 pub use owner::{Slice, claims, owner};
 
+#[cfg(unix)]
 pub mod achievements;
+#[cfg(unix)]
 pub mod apc;
+#[cfg(unix)]
 pub mod avrt;
+#[cfg(unix)]
 pub mod com;
+#[cfg(unix)]
 pub mod crt;
+#[cfg(unix)]
 pub mod d2d1;
+#[cfg(unix)]
 pub mod dwrite;
+#[cfg(unix)]
 pub mod file_hooks;
+#[cfg(unix)]
 pub mod file_overlay;
+#[cfg(unix)]
 pub mod fs;
+#[cfg(unix)]
 pub mod keys;
-mod keyboard_layout;
+#[cfg(unix)]
 pub mod loader;
+#[cfg(unix)]
 pub mod look;
+#[cfg(unix)]
 pub mod media;
+#[cfg(unix)]
 pub mod nt;
+#[cfg(unix)]
 pub mod printf;
+#[cfg(unix)]
 pub mod psm;
+#[cfg(unix)]
 pub mod resource;
+#[cfg(unix)]
 pub mod settings;
+#[cfg(unix)]
 pub mod stdio;
+#[cfg(unix)]
 pub mod steam_focus;
+#[cfg(unix)]
 pub mod steam_input;
+#[cfg(unix)]
 pub mod steam_overlay;
+#[cfg(unix)]
 pub mod stubs;
+#[cfg(unix)]
 pub mod sync;
+#[cfg(unix)]
 pub mod thread;
+#[cfg(unix)]
 pub mod time;
+#[cfg(unix)]
 pub mod ucrt;
+#[cfg(unix)]
 pub mod version;
+#[cfg(unix)]
 pub mod vk_thunk;
+#[cfg(unix)]
 pub mod watch;
+#[cfg(unix)]
 pub mod wayland;
+#[cfg(unix)]
 pub mod wic;
+#[cfg(unix)]
 pub mod window;
+#[cfg(unix)]
 pub mod winerror;
+#[cfg(unix)]
 pub mod winmem;
+#[cfg(unix)]
 pub mod winsock;
+#[cfg(unix)]
 pub mod x11;
+#[cfg(unix)]
 pub mod xaudio2;
+#[cfg(unix)]
 pub mod xinput;
+#[cfg(unix)]
+mod keyboard_layout;
+#[cfg(windows)]
+#[path = "win/fs.rs"]
+pub mod fs;
+#[cfg(windows)]
+#[path = "win/look.rs"]
+pub mod look;
+#[cfg(windows)]
+#[path = "win/psm.rs"]
+pub mod psm;
+#[cfg(windows)]
+#[path = "win/settings.rs"]
+pub mod settings;
+#[cfg(windows)]
+#[path = "win/steam_overlay.rs"]
+pub mod steam_overlay;
+#[cfg(windows)]
+#[path = "win/thread.rs"]
+pub mod thread;
+#[cfg(windows)]
+#[path = "win/time.rs"]
+pub mod time;
+#[cfg(windows)]
+#[path = "win/vk_thunk.rs"]
+pub mod vk_thunk;
+#[cfg(windows)]
+#[path = "win/watch.rs"]
+pub mod watch;
+#[cfg(windows)]
+#[path = "win/wayland.rs"]
+pub mod wayland;
+#[cfg(windows)]
+#[path = "win/window.rs"]
+pub mod window;
+#[cfg(windows)]
+#[path = "win/winerror.rs"]
+pub mod winerror;
+#[cfg(windows)]
+#[path = "win/winmem.rs"]
+pub mod winmem;
+#[cfg(windows)]
+#[path = "win/owner.rs"]
+pub mod owner;
+#[cfg(windows)]
+pub use owner::{Slice, claims, owner};
 
 /// A child holds every descriptor of this test process from its fork until it execs or exits, and
 /// one without `O_CLOEXEC` past its exec too. Tests that start a process take [`forks::starting`];
@@ -188,3 +277,4 @@ pub(crate) mod forks {
         FORKS.write().unwrap_or_else(|e| e.into_inner())
     }
 }
+

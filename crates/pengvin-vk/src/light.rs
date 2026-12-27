@@ -143,13 +143,52 @@ thread_local! {
     static LAST_CPU: std::cell::Cell<(u64,u64)> = const { std::cell::Cell::new((0,0)) };
 }
 
-pub(crate) fn simulation() {
+#[cfg(unix)]
+fn thread_cpu_ns() -> Option<u64> {
     let mut t = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0 {
-        let ns = t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64;
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0)
+        .then(|| t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64)
+}
+
+#[cfg(windows)]
+fn thread_cpu_ns() -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut creation, mut exit, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+    // SAFETY: valid out-pointers and the current-thread pseudo handle.
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut creation, &mut exit, &mut kernel, &mut user) };
+    let ns = |ft: FILETIME| ((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)) * 100;
+    (ok != 0).then(|| ns(kernel) + ns(user))
+}
+
+#[cfg(unix)]
+fn process_cpu_ns() -> Option<u64> {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    (unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) } == 0)
+        .then(|| t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64)
+}
+
+#[cfg(windows)]
+fn process_cpu_ns() -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let zero = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut creation, mut exit, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+    // SAFETY: valid out-pointers and the current-process pseudo handle.
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) };
+    let ns = |ft: FILETIME| ((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)) * 100;
+    (ok != 0).then(|| ns(kernel) + ns(user))
+}
+
+pub(crate) fn simulation() {
+    if let Some(ns) = thread_cpu_ns() {
         let epoch = EPOCH.load(Relaxed);
         let (old, last) = LAST_CPU.replace((epoch, ns));
         if last != 0 && old == epoch {
@@ -192,12 +231,7 @@ pub(crate) fn rendered(width: u32, height: u32, hdr: bool) {
     let first = SEQUENCE.fetch_add(1, Relaxed) == 0;
     if let Some(m) = pengvin_core::measurement::metric("cpu.frame_ms") {
         static PREVIOUS: AtomicU64 = AtomicU64::new(0);
-        let mut t = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) } == 0 {
-            let cpu = t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64;
+        if let Some(cpu) = process_cpu_ns() {
             let previous = PREVIOUS.swap(cpu, Relaxed);
             if !first && previous > 0 && cpu >= previous {
                 m.record((cpu - previous) as f64 / 1e6);

@@ -1861,8 +1861,12 @@ fn heap(ctx: &'static VkContext) -> &'static Heap {
             spilled: Spilled::default(),
             targets_in_ram: AtomicU64::new(0),
         };
-        // SAFETY: registers a plain function with no captured state before spawning any worker.
-        if unsafe { libc::atexit(stop_tending) } != 0 {
+        // Registers a plain function with no captured state before spawning any worker.
+        #[cfg(unix)]
+        let registered = unsafe { libc::atexit(stop_tending) == 0 };
+        #[cfg(windows)]
+        let registered = pengvin_linux::sys::atexit(stop_tending);
+        if !registered {
             tracing::warn!("image memory: no exit hook; image blocks grow on the threads that need them");
         } else if let Some(init_guard) = EXIT_GATE.try_enter() {
             match pengvin_linux::thread::spawn(pengvin_linux::thread::Class::Io, "image memory", 0, || {

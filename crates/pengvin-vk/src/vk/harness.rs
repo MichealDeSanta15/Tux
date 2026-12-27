@@ -319,6 +319,7 @@ impl Runner {
     }
 
     pub fn unplace(&self, at: u64, len: usize) -> Result<(), VkError> {
+        #[cfg(unix)]
         if self.ctx.on_cpu() {
             return match unsafe { libc::munmap(at as *mut c_void, len) } {
                 0 => Ok(()),
@@ -380,14 +381,25 @@ impl Runner {
 
     fn show(&self, memory: VkDeviceMemory, offset: u64, len: usize, at: u64) -> Result<(), VkError> {
         if let Some(&mapped) = self.on_cpu.lock().unwrap().get(&memory) {
-            let again = libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED;
-            let from = (mapped + offset as usize) as *mut c_void;
-            let shown = unsafe { libc::mremap(from, 0, len.next_multiple_of(4096), again, at as *mut c_void) };
-            return if shown as u64 == at {
-                Ok(())
-            } else {
-                Err(VkError::InvalidArgument(format!("memory at {at:#x}: {}", std::io::Error::last_os_error())))
-            };
+            // Moving a private mapping to another address is a Linux mremap operation.
+            #[cfg(unix)]
+            {
+                let again = libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED;
+                let from = (mapped + offset as usize) as *mut c_void;
+                let shown = unsafe { libc::mremap(from, 0, len.next_multiple_of(4096), again, at as *mut c_void) };
+                return if shown as u64 == at {
+                    Ok(())
+                } else {
+                    Err(VkError::InvalidArgument(format!("memory at {at:#x}: {}", std::io::Error::last_os_error())))
+                };
+            }
+            #[cfg(windows)]
+            {
+                let _ = (mapped, offset);
+                return Err(VkError::InvalidArgument(format!(
+                    "memory at {at:#x}: placing a CPU mapping at a fixed address is not supported on Windows"
+                )));
+            }
         }
         let out = self.ctx.alias_map(memory, offset, len as u64, at as *mut c_void, 0, VK_MEMORY_ALIAS_READ_WRITE_RADV)?;
         if out as u64 != at {

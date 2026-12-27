@@ -4749,6 +4749,7 @@ dependencies = [
  "pengvin-shader",
  "pengvin-vk",
  "pengvin-win32",
+ "pengvin-windows",
  "resvg",
  "rusqlite",
  "serde",
@@ -4992,10 +4993,12 @@ dependencies = [
  "pengvin-probe",
  "pengvin-shader",
  "pengvin-win32",
+ "pengvin-windows",
  "serde",
  "sha2 0.10.9",
  "smallvec",
  "tracing",
+ "windows-sys 0.61.2",
  "zlib-rs",
 ]
 
@@ -5009,6 +5012,7 @@ dependencies = [
  "pengvin-core",
  "pengvin-linux",
  "pengvin-probe",
+ "pengvin-windows",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5016,6 +5020,7 @@ dependencies = [
  "tracing",
  "wayland-client",
  "wayland-protocols",
+ "windows-sys 0.61.2",
  "x11-dl",
  "x11rb",
 ]

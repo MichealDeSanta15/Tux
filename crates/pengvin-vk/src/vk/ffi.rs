@@ -2088,6 +2088,17 @@ pub struct VkXcbSurfaceCreateInfoKHR {
     pub window: u32,
 }
 
+pub const VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR: VkStructureType = 1_000_009_000;
+
+#[repr(C)]
+pub struct VkWin32SurfaceCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+    pub hinstance: *mut c_void,
+    pub hwnd: *mut c_void,
+}
+
 #[repr(C)]
 pub struct VkWaylandSurfaceCreateInfoKHR {
     pub sType: VkStructureType,
@@ -2253,6 +2264,12 @@ pub type PFN_vkDestroySurfaceKHR =
 pub type PFN_vkCreateXcbSurfaceKHR = unsafe extern "system" fn(
     VkInstance,
     *const VkXcbSurfaceCreateInfoKHR,
+    *const c_void,
+    *mut VkSurfaceKHR,
+) -> VkResult;
+pub type PFN_vkCreateWin32SurfaceKHR = unsafe extern "system" fn(
+    VkInstance,
+    *const VkWin32SurfaceCreateInfoKHR,
     *const c_void,
     *mut VkSurfaceKHR,
 ) -> VkResult;
@@ -3186,6 +3203,7 @@ dispatch! {
     destroy_surface_khr: opt PFN_vkDestroySurfaceKHR,
     create_xcb_surface_khr: opt PFN_vkCreateXcbSurfaceKHR,
     create_wayland_surface_khr: opt PFN_vkCreateWaylandSurfaceKHR,
+    create_win32_surface_khr: opt PFN_vkCreateWin32SurfaceKHR,
     get_physical_device_surface_support_khr: opt PFN_vkGetPhysicalDeviceSurfaceSupportKHR,
     get_physical_device_surface_capabilities_khr: opt PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR,
     get_physical_device_surface_capabilities2_khr: opt PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR,
