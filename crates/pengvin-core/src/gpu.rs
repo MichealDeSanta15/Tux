@@ -48,6 +48,7 @@ pub fn resizable_bar(dir: &Path) -> Option<u64> {
         .max()
 }
 
+#[cfg(target_os = "linux")]
 fn memory(dir: &Path) -> u64 {
     vram(dir).max(resizable_bar(dir)).max(memory_bar(dir)).unwrap_or(0)
 }
@@ -83,29 +84,38 @@ pub fn pci_window(dir: &Path) -> Option<u64> {
     memory_bar(dir)
 }
 
+/// The cards the host lists. Linux reads them from sysfs; Windows has no
+/// sysfs, so the list is empty until a DXGI/SetupAPI source is added here.
 pub fn gpus() -> Vec<Gpu> {
-    let Ok(devices) = std::fs::read_dir("/sys/bus/pci/devices") else {
-        return Vec::new();
-    };
-    let mut found: Vec<Gpu> = devices
-        .flatten()
-        .filter_map(|entry| {
-            let dir = entry.path();
-            if !read(dir.join("class"))?.starts_with("0x03") {
-                return None;
-            }
-            Some(Gpu {
-                vendor: u32::try_from(hex(&read(dir.join("vendor"))?)?).ok()?,
-                device: read(dir.join("device")).unwrap_or_default(),
-                revision: read(dir.join("revision")).unwrap_or_default(),
-                boot: read(dir.join("boot_vga")).is_some_and(|flag| flag == "1"),
-                memory: memory(&dir),
-                sysfs: dir,
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(devices) = std::fs::read_dir("/sys/bus/pci/devices") else {
+            return Vec::new();
+        };
+        let mut found: Vec<Gpu> = devices
+            .flatten()
+            .filter_map(|entry| {
+                let dir = entry.path();
+                if !read(dir.join("class"))?.starts_with("0x03") {
+                    return None;
+                }
+                Some(Gpu {
+                    vendor: u32::try_from(hex(&read(dir.join("vendor"))?)?).ok()?,
+                    device: read(dir.join("device")).unwrap_or_default(),
+                    revision: read(dir.join("revision")).unwrap_or_default(),
+                    boot: read(dir.join("boot_vga")).is_some_and(|flag| flag == "1"),
+                    memory: memory(&dir),
+                    sysfs: dir,
+                })
             })
-        })
-        .collect();
-    found.sort_by(|a, b| a.sysfs.cmp(&b.sysfs));
-    found
+            .collect();
+        found.sort_by(|a, b| a.sysfs.cmp(&b.sysfs));
+        found
+    }
 }
 
 impl Gpu {

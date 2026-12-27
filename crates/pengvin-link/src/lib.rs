@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 pub use iroh::{self, SecretKey};
-use std::{fs, io::Write, os::unix::fs::DirBuilderExt, path::Path};
+use std::{fs, io::Write, path::Path};
 
 use iroh::{
     Endpoint,
@@ -34,17 +34,26 @@ pub fn official() -> Result<iroh::EndpointId> {
 }
 pub fn key(path: &Path) -> Result<SecretKey> {
     let parent = path.parent().context("missing key directory")?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)?;
+    let mut directory = fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(parent)?;
     match fs::read_to_string(path) {
         Ok(text) => Ok(text.trim().parse()?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let key = SecretKey::generate();
-            let mut file = tempfile::Builder::new()
-                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
-                .tempfile_in(parent)?;
+            #[cfg_attr(not(unix), allow(unused_mut))]
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o600));
+            }
+            let mut file = builder.tempfile_in(parent)?;
             write!(
                 &mut file,
                 "{}",

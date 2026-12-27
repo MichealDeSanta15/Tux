@@ -1,4 +1,6 @@
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -30,6 +32,7 @@ fn get() -> Option<&'static Shared> {
     SHARED.get()
 }
 
+#[cfg(unix)]
 pub fn attach(fd: OwnedFd) -> io::Result<()> {
     let shared = Shared::open(fd)?;
     let kept = SHARED.get_or_init(|| shared);

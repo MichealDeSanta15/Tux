@@ -89,19 +89,38 @@ pub struct Started {
     pub extra: Vec<std::fs::File>,
 }
 
+/// The program's input: an open descriptor on hosts with descriptors, nothing else elsewhere.
+#[cfg(unix)]
+pub type ProgramInput<'a> = std::os::fd::BorrowedFd<'a>;
+
+/// The program's input: an open descriptor on hosts with descriptors, nothing else elsewhere.
+#[cfg(not(unix))]
+pub type ProgramInput<'a> = std::marker::PhantomData<&'a ()>;
+
+/// Why [`Programs::start`] cannot start a program on this host.
+#[cfg(not(unix))]
+fn unsupported_host() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "starting programs from a mod is not supported on this host",
+    )
+}
+
 /// Safe handle over [`ProgramsApi`].
 #[derive(Clone, Copy)]
 pub struct Programs<'a> {
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) api: &'a ProgramsApi,
 }
 
 impl Programs<'_> {
     /// Starts `argv[0]` with the rest as its arguments, `input` as its input or nothing, `extra`
     /// outputs past its errors, and the network if `network`.
+    #[cfg(unix)]
     pub fn start(
         &self,
         argv: &[&str],
-        input: Option<std::os::fd::BorrowedFd<'_>>,
+        input: Option<ProgramInput<'_>>,
         extra: usize,
         network: bool,
     ) -> std::io::Result<Started> {
@@ -144,5 +163,17 @@ impl Programs<'_> {
                 .map(|&fd| own(fd))
                 .collect(),
         })
+    }
+
+    /// Hosts without the descriptor-based process helper of the Linux mod ABI refuse here.
+    #[cfg(not(unix))]
+    pub fn start(
+        &self,
+        _argv: &[&str],
+        _input: Option<ProgramInput<'_>>,
+        _extra: usize,
+        _network: bool,
+    ) -> std::io::Result<Started> {
+        Err(unsupported_host())
     }
 }

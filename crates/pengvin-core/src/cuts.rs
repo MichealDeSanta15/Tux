@@ -290,9 +290,9 @@ fn tell_live(why: &str) {
 }
 
 fn raw_ns() -> u64 {
-    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut at) };
-    at.tv_sec as u64 * 1_000_000_000 + at.tv_nsec as u64
+    // Monotonic and process-wide; only differences of the value are used.
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
 }
 
 fn step(frame: u64) {

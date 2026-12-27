@@ -39,6 +39,7 @@ pengvin-hle = { path = "crates/pengvin-hle" }
 pengvin-gpu = { path = "crates/pengvin-gpu" }
 pengvin-vk = { path = "crates/pengvin-vk" }
 pengvin-shader = { path = "crates/pengvin-shader" }
+pengvin-shipped = { path = "crates/pengvin-shipped" }
 pengvin-formats = { path = "crates/pengvin-formats" }
 pengvin-game = { path = "crates/pengvin-game" }
 pengvin-win32 = { path = "crates/pengvin-win32" }

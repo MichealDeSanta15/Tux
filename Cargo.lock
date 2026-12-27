@@ -4965,6 +4965,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pengvin-shipped"
+version = "0.3.3"
+dependencies = [
+ "blake3",
+ "pengvin-shader",
+ "zlib-rs",
+]
+
+[[package]]
 name = "pengvin-vk"
 version = "0.3.3"
 dependencies = [
@@ -5316,6 +5325,18 @@ dependencies = [
  "bitflags 2.13.2",
  "memchr",
  "unicase",
+]
+
+[[package]]
+name = "pvprobe"
+version = "0.3.3"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "pengvin-pe",
+ "pengvin-shader",
+ "pengvin-shipped",
 ]
 
 [[package]]

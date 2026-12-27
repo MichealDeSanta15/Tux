@@ -6,16 +6,46 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 const NAME: &str = "PengVIn";
 
+#[cfg(not(windows))]
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
+#[cfg(windows)]
+pub fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .filter(|home| !home.is_empty())
+        .map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)
+}
+
+#[cfg(not(windows))]
 fn xdg(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable)
         .map(PathBuf::from)
         .filter(|base| base.is_absolute())
+        .unwrap_or_else(|| home().join(fallback))
+        .join(NAME)
+}
+
+/// Windows keeps per-user data under `%APPDATA%` (roaming) and `%LOCALAPPDATA%`
+/// (local). The XDG variables still win when they are set and absolute, so a
+/// tree can be pointed at a test directory.
+#[cfg(windows)]
+fn xdg(variable: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|base| base.is_absolute())
+        .or_else(|| {
+            let base = match fallback {
+                ".config" => "APPDATA",
+                _ => "LOCALAPPDATA",
+            };
+            std::env::var_os(base)
+                .map(PathBuf::from)
+                .filter(|base| base.is_absolute())
+        })
         .unwrap_or_else(|| home().join(fallback))
         .join(NAME)
 }

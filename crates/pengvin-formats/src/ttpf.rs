@@ -29,7 +29,23 @@ pub trait Source {
 
 impl Source for std::fs::File {
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
-        std::os::unix::fs::FileExt::read_exact_at(self, out, at)
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::FileExt::read_exact_at(self, out, at)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            let mut done = 0;
+            while done < out.len() {
+                let read = self.seek_read(&mut out[done..], at + done as u64)?;
+                if read == 0 {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short read"));
+                }
+                done += read;
+            }
+            Ok(())
+        }
     }
 }
 

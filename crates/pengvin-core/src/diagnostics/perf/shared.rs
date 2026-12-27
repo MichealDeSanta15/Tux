@@ -1,4 +1,5 @@
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
@@ -67,6 +68,7 @@ const _: () = assert!(std::mem::size_of::<Header>() <= HEADER_BYTES);
 
 pub struct Shared {
     base: *mut u8,
+    #[cfg(unix)]
     fd: OwnedFd,
 }
 
@@ -74,9 +76,20 @@ unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
 impl Drop for Shared {
+    #[cfg(unix)]
     fn drop(&mut self) {
         unsafe {
             libc::munmap(self.base.cast(), BYTES);
+        }
+    }
+    #[cfg(not(unix))]
+    fn drop(&mut self) {
+        // SAFETY: `create` built this boxed slice with exactly this length and
+        // leaked it into `base`; no other owner exists.
+        unsafe {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                self.base, BYTES,
+            )));
         }
     }
 }
@@ -156,6 +169,7 @@ pub fn settings_id(generation: u64) -> u8 {
     }
 }
 
+#[cfg(unix)]
 pub fn now_ns() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -167,6 +181,14 @@ pub fn now_ns() -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
+/// Monotonic nanoseconds since the first call on hosts without `clock_gettime`.
+#[cfg(not(unix))]
+pub fn now_ns() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+#[cfg(unix)]
 fn map(fd: BorrowedFd<'_>) -> io::Result<*mut u8> {
     let base = unsafe {
         libc::mmap(
@@ -185,6 +207,10 @@ fn map(fd: BorrowedFd<'_>) -> io::Result<*mut u8> {
 }
 
 impl Shared {
+    /// Creates the history. On Unix it is a memfd another process can map
+    /// through `open`; elsewhere it is private to this process until the
+    /// Windows section-object equivalent is wired in.
+    #[cfg(unix)]
     pub fn create() -> io::Result<Self> {
         let fd = unsafe { libc::memfd_create(c"pengvin-performance".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
@@ -200,6 +226,16 @@ impl Shared {
         Ok(shared)
     }
 
+    #[cfg(not(unix))]
+    pub fn create() -> io::Result<Self> {
+        let block: Box<[u64]> = vec![0u64; BYTES / 8].into_boxed_slice();
+        let base = Box::into_raw(block).cast::<u8>();
+        let shared = Self { base };
+        shared.header().magic.store(MAGIC, Ordering::Release);
+        Ok(shared)
+    }
+
+    #[cfg(unix)]
     pub fn open(fd: OwnedFd) -> io::Result<Self> {
         let mut status: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(fd.as_raw_fd(), &mut status) } != 0 {
@@ -222,6 +258,7 @@ impl Shared {
         Ok(shared)
     }
 
+    #[cfg(unix)]
     pub fn fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }

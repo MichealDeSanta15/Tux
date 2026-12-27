@@ -1,0 +1,16 @@
+[package]
+name = "pengvin-shipped"
+description = "Portable reader for a title's shaders.rpf: the pipeline database, its entries and its shader containers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blake3.workspace = true
+pengvin-shader.workspace = true
+zlib-rs.workspace = true
+
+[lints]
+workspace = true
