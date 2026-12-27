@@ -1072,16 +1072,42 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
 /// was even once a later save removes it. `None` for one that did not open.
 struct Kept(Vec<(String, Option<std::fs::File>)>);
 
+/// Positional read of exactly `buf.len()` bytes from the start of `file`.
+fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        return file.read_exact_at(buf, offset);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        let mut buf = buf;
+        let mut offset = offset;
+        while !buf.is_empty() {
+            match file.seek_read(buf, offset) {
+                Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+                Ok(n) => {
+                    buf = &mut buf[n..];
+                    offset += n as u64;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Kept {
     fn read(&self, name: &str, out: &mut [u8]) -> i64 {
-        use std::os::unix::fs::FileExt as _;
         let Some((_, file)) = self.0.iter().find(|(n, _)| n == name) else {
             return SAVE_ABSENT;
         };
         let mut data = Vec::new();
         let whole = file.as_ref().and_then(|f| {
             data.resize(usize::try_from(f.metadata().ok()?.len()).ok()?, 0);
-            f.read_exact_at(&mut data, 0).ok()
+            read_exact_at(f, &mut data, 0).ok()
         });
         match whole {
             Some(()) => mod_saves::copy_out(&data, out),

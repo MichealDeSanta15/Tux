@@ -1,7 +1,13 @@
-use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind, Result};
+use std::fs::File;
+use std::io::Result;
+#[cfg(unix)]
+use std::io::{Error, ErrorKind};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::fs::OpenOptions;
 
 use pengvin_core::diagnostics::FileFault;
 
@@ -66,10 +72,17 @@ impl Again {
 
 fn buffered(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![0; len];
-    file.read_exact_at(&mut bytes, offset)?;
+    pengvin_gpu::fsx::read_exact_at(file, &mut bytes, offset)?;
     Ok(bytes)
 }
 
+#[cfg(not(unix))]
+fn direct(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
+    // O_DIRECT is a Linux interface; Windows reads through the file cache.
+    buffered(file, offset, len)
+}
+
+#[cfg(unix)]
 fn direct(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
@@ -93,6 +106,12 @@ fn direct(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
     Ok(sectors[lead..wanted].to_vec())
 }
 
+#[cfg(not(unix))]
+pub(super) fn filesystem(_files: &Files) -> String {
+    "the host volume".to_owned()
+}
+
+#[cfg(unix)]
 pub(super) fn filesystem(files: &Files) -> String {
     let mut found: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(files.first.as_raw_fd(), &mut found) } != 0 {

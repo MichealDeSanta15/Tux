@@ -320,6 +320,18 @@ mod pulse {
     }
 
     pub(super) fn default_sink() -> Result<(Vec<i32>, String), String> {
+        #[cfg(not(unix))]
+        {
+            // PulseAudio is a Linux sound server; the Windows audio device reports its own
+            // channel mask.
+            return Err("libpulse.so.0 is not available on Windows".into());
+        }
+        #[cfg(unix)]
+        default_sink_unix()
+    }
+
+    #[cfg(unix)]
+    fn default_sink_unix() -> Result<(Vec<i32>, String), String> {
         // SAFETY: NUL-terminated library name.
         let lib = unsafe { libc::dlopen(c"libpulse.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if lib.is_null() {

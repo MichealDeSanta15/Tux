@@ -143,6 +143,81 @@ pub unsafe extern "system" fn VirtualQuery(
     unsafe { windows_sys::Win32::System::Memory::VirtualQuery(lpaddress, lpbuffer, dwlength) }
 }
 
+/// Query another process's (or this process's) virtual memory information.
+///
+/// # Safety
+/// As Win32 `VirtualQueryEx`: the process handle is valid or a pseudo handle, and `lpbuffer` is
+/// null or writable for `dwlength` bytes.
+pub unsafe extern "win64" fn VirtualQueryEx(
+    hProcess: HANDLE,
+    lpAddress: *const c_void,
+    lpBuffer: *mut MEMORY_BASIC_INFORMATION,
+    dwLength: usize,
+) -> usize {
+    // SAFETY: forwarding the caller's Win32 arguments.
+    unsafe { windows_sys::Win32::System::Memory::VirtualQueryEx(hProcess, lpAddress, lpBuffer, dwLength) }
+}
+
+/// `HeapAlloc(GetProcessHeap(), flags, bytes)`.
+pub fn heap_alloc(flags: u32, bytes: usize) -> *mut c_void {
+    // SAFETY: both calls take plain values.
+    unsafe {
+        let heap = windows_sys::Win32::System::Memory::GetProcessHeap();
+        windows_sys::Win32::System::Memory::HeapAlloc(heap, flags, bytes)
+    }
+}
+
+/// `HeapFree(GetProcessHeap(), 0, pointer)`.
+pub fn heap_free(pointer: *mut c_void) -> i32 {
+    // SAFETY: the pointer came from `heap_alloc`.
+    unsafe {
+        let heap = windows_sys::Win32::System::Memory::GetProcessHeap();
+        windows_sys::Win32::System::Memory::HeapFree(heap, 0, pointer)
+    }
+}
+
+/// `HeapSize(GetProcessHeap(), 0, pointer)`.
+pub fn heap_size(pointer: *const c_void) -> usize {
+    // SAFETY: the pointer came from this process heap.
+    unsafe {
+        let heap = windows_sys::Win32::System::Memory::GetProcessHeap();
+        windows_sys::Win32::System::Memory::HeapSize(heap, 0, pointer)
+    }
+}
+
+/// `HeapReAlloc(GetProcessHeap(), flags, pointer, bytes)`.
+pub fn heap_realloc(flags: u32, pointer: *const c_void, bytes: usize) -> *mut c_void {
+    // SAFETY: the pointer came from this process heap.
+    unsafe {
+        let heap = windows_sys::Win32::System::Memory::GetProcessHeap();
+        windows_sys::Win32::System::Memory::HeapReAlloc(heap, flags, pointer, bytes)
+    }
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemAlloc(size: usize) -> *mut c_void;
+    fn CoTaskMemFree(pointer: *mut c_void);
+}
+
+/// Zeroed memory from the COM task allocator (`CoTaskMemAlloc`), as COM strings and formats use.
+pub fn co_task_alloc_zeroed(size: usize) -> *mut u8 {
+    let size = size.max(1);
+    // SAFETY: a plain size argument.
+    let pointer = unsafe { CoTaskMemAlloc(size) };
+    if !pointer.is_null() {
+        // SAFETY: the allocation holds `size` bytes.
+        unsafe { std::ptr::write_bytes(pointer.cast::<u8>(), 0, size) };
+    }
+    pointer.cast::<u8>()
+}
+
+/// Frees memory from [`co_task_alloc_zeroed`].
+pub fn co_task_free(pointer: *mut c_void) {
+    // SAFETY: the pointer came from `CoTaskMemAlloc` or is null.
+    unsafe { CoTaskMemFree(pointer) };
+}
+
 /// Resolves a host DLL export (used by the title's import resolution on Linux; on Windows the
 /// real loader does this).
 pub fn resolve(_dll: &str, _name: &str) -> Option<usize> {

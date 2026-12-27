@@ -7,7 +7,8 @@ pub(crate) mod display;
 pub(crate) mod dsp;
 pub mod dstorage;
 pub mod fidelityfx;
-#[path = "files_linux.rs"]
+#[cfg_attr(not(windows), path = "files_linux.rs")]
+#[cfg_attr(windows, path = "files_win.rs")]
 pub mod files;
 pub(crate) mod gameinput;
 pub use gameinput::{rumble_strength, set_aim_sensitivity, set_background_gamepad, set_mouse_sensitivity, set_rumble_strength};

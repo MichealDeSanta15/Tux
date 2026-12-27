@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 pub type PfnSysvVoid = unsafe extern "C" fn();
 pub type PfnWin64Void = unsafe extern "win64" fn();
+
+/// `VkAllocationCallbacks*` as the title passes it to the driver's create/destroy entry points.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct Allocator(*const c_void);
 pub type PfnNativeGipa = unsafe extern "C" fn(usize, *const c_char) -> Option<PfnSysvVoid>;
 pub type PfnNativeGdpa = unsafe extern "C" fn(usize, *const c_char) -> Option<PfnSysvVoid>;
 

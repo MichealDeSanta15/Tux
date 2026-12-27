@@ -24,6 +24,7 @@ pub(super) unsafe extern "win64" fn heap_alloc(h: usize, f: u32, n: usize) -> *m
     if h != process_heap() {
         return std::ptr::null_mut();
     }
+    #[cfg(unix)]
     unsafe {
         if f & 8 != 0 {
             libc::calloc(1, n)
@@ -31,13 +32,25 @@ pub(super) unsafe extern "win64" fn heap_alloc(h: usize, f: u32, n: usize) -> *m
             libc::malloc(n)
         }
     }
+    // On Windows the DLL's frees go to the process heap (`HEAP_ZERO_MEMORY` is the same 8).
+    #[cfg(windows)]
+    unsafe {
+        win::winmem::heap_alloc(f, n)
+    }
 }
 pub(super) unsafe extern "win64" fn heap_free(h: usize, _: u32, p: *mut c_void) -> i32 {
     if h != process_heap() {
         return 0;
     }
-    unsafe { libc::free(p) };
-    1
+    #[cfg(unix)]
+    {
+        unsafe { libc::free(p) };
+        1
+    }
+    #[cfg(windows)]
+    {
+        win::winmem::heap_free(p)
+    }
 }
 
 pub(super) unsafe extern "win64" fn vprotect(

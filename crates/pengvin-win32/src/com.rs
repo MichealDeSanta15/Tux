@@ -236,9 +236,10 @@ pub unsafe extern "win64" fn CoCreateInstance(
         return CLASS_E_NOAGGREGATION;
     }
     // SAFETY: all three checked non-null; the caller vouches for them.
-    unsafe { create_registered_instance(rclsid, riid, ppv) }
-        .or_else(|| unsafe { crate::wic::try_create_factory_instance(rclsid, riid, ppv) })
-        .unwrap_or(REGDB_E_CLASSNOTREG)
+    let created = unsafe { create_registered_instance(rclsid, riid, ppv) };
+    #[cfg(unix)]
+    let created = created.or_else(|| unsafe { crate::wic::try_create_factory_instance(rclsid, riid, ppv) });
+    created.unwrap_or(REGDB_E_CLASSNOTREG)
 }
 
 /// # Safety
@@ -286,17 +287,24 @@ pub unsafe extern "win64" fn SysAllocString(text: *const u16) -> *mut u16 {
     if text.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: the caller's promise.
-    let len = unsafe { crate::crt::wcslen(text) };
+    // SAFETY: the caller's promise: a NUL-terminated wide string.
+    let mut len = 0usize;
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
     let Some(bytes) = len
         .checked_mul(2)
         .and_then(|bytes| u32::try_from(bytes).ok())
     else {
         return std::ptr::null_mut();
     };
+    let size = BSTR_HEAD + bytes as usize + 2;
+    let Some(layout) = std::alloc::Layout::from_size_align(size, 8).ok() else {
+        return std::ptr::null_mut();
+    };
     // SAFETY: a block with room for the head, the text and its NUL, all written here.
     unsafe {
-        let block = libc::malloc(BSTR_HEAD + bytes as usize + 2).cast::<u8>();
+        let block = std::alloc::alloc(layout);
         if block.is_null() {
             return std::ptr::null_mut();
         }
@@ -324,7 +332,12 @@ pub unsafe extern "win64" fn SysStringLen(string: *const u16) -> u32 {
 pub unsafe extern "win64" fn SysFreeString(string: *mut u16) {
     if !string.is_null() {
         // SAFETY: the block `SysAllocString` took, whose head stands before the text.
-        unsafe { libc::free(string.cast::<u8>().sub(BSTR_HEAD).cast()) };
+        unsafe {
+            let bytes = string.cast::<u32>().sub(1).read_unaligned() as usize;
+            let size = BSTR_HEAD + bytes + 2;
+            let layout = std::alloc::Layout::from_size_align_unchecked(size, 8);
+            std::alloc::dealloc(string.cast::<u8>().sub(BSTR_HEAD), layout);
+        }
     }
 }
 

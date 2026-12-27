@@ -250,8 +250,15 @@ pub struct PropVariant {
 }
 
 fn co_task_mem_alloc(size: usize) -> *mut u8 {
-    // SAFETY: `calloc` returns a valid zeroed allocation or null on OOM.
-    unsafe { libc::calloc(1, size.max(1)).cast::<u8>() }
+    #[cfg(unix)]
+    {
+        // SAFETY: `calloc` returns a valid zeroed allocation or null on OOM.
+        unsafe { libc::calloc(1, size.max(1)).cast::<u8>() }
+    }
+    #[cfg(windows)]
+    {
+        pengvin_win32::winmem::co_task_alloc_zeroed(size)
+    }
 }
 
 fn alloc_co_task_utf16(s: &str) -> *mut u16 {
@@ -415,6 +422,7 @@ fn frames_to_hns(frames: u32, sample_rate: u32) -> i64 {
     ((u128::from(frames) * HNS_PER_SEC as u128) / u128::from(sample_rate.max(1))) as i64
 }
 
+#[cfg(unix)]
 fn monotonic_qpc_100ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -427,6 +435,14 @@ fn monotonic_qpc_100ns() -> u64 {
     (ts.tv_sec as u64)
         .saturating_mul(10_000_000)
         .saturating_add((ts.tv_nsec as u64) / 100)
+}
+
+#[cfg(windows)]
+fn monotonic_qpc_100ns() -> u64 {
+    let now = pengvin_linux::clock::monotonic();
+    now.as_secs()
+        .saturating_mul(10_000_000)
+        .saturating_add(u64::from(now.subsec_nanos()) / 100)
 }
 
 unsafe fn read_utf16_lossy(ptr: *const u16) -> String {
@@ -2020,7 +2036,7 @@ mod tests {
                 ),
                 AUDCLNT_E_ALREADY_INITIALIZED
             );
-            libc::free(mix_ptr.cast());
+            pengvin_win32::winmem::co_task_free(mix_ptr.cast());
 
             let mut buf_frames = 0;
             assert_eq!((vtbl.GetBufferSize)(client, &mut buf_frames), S_OK);

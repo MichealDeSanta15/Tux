@@ -35,8 +35,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
-use std::os::unix::fs::{FileExt, MetadataExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::{Acquire, Release}};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock, TryLockError};
@@ -224,6 +222,7 @@ fn disk_budget(free: u64, floor: u64) -> u64 {
 const FREE_FLOOR: u64 = 4 << 30;
 
 /// The bytes free to an unprivileged writer on the file system holding `dir`, or `u64::MAX`.
+#[cfg(unix)]
 fn disk_free(dir: &Path) -> u64 {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
@@ -235,6 +234,14 @@ fn disk_free(dir: &Path) -> u64 {
         return u64::MAX;
     }
     (vfs.f_bavail as u64).saturating_mul(vfs.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn disk_free(dir: &Path) -> u64 {
+    match pengvin_win32::fs::disk_space(dir) {
+        Ok((free, _, _)) => free,
+        Err(_) => u64::MAX,
+    }
 }
 
 struct Entry {
@@ -389,9 +396,22 @@ struct Files {
     index_end: u64,
 }
 
+/// Takes the store's exclusive lock without waiting; false when another process holds it.
+#[cfg(unix)]
+fn lock_store(data: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: a file descriptor we hold; flock has no memory effects.
+    unsafe { libc::flock(data.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+#[cfg(not(unix))]
+fn lock_store(data: &std::fs::File) -> bool {
+    pengvin_win32::fs::try_lock_exclusive(data)
+}
+
 fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io::Result<()> {
     while !out.is_empty() {
-        match file.read_at(out, at)? {
+        match super::read_at(file, out, at)? {
             0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
             n => {
                 out = &mut out[n..];
@@ -411,8 +431,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     std::fs::create_dir_all(dir)?;
     let open = |name: &str| OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(name));
     let (data, index) = (open("data.bin")?, open("index.bin")?);
-    // SAFETY: a file descriptor we hold; flock has no memory effects.
-    if unsafe { libc::flock(data.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if !lock_store(&data) {
         return Err(std::io::Error::other("another process uses this store"));
     }
     let mut header = [0u8; HEADER as usize];
@@ -426,8 +445,8 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         let had = data.metadata()?.len();
         data.set_len(0)?;
         index.set_len(0)?;
-        data.write_all_at(&header, 0)?;
-        index.write_all_at(&header, 0)?;
+        super::write_all_at(&data, &header, 0)?;
+        super::write_all_at(&index, &header, 0)?;
         tracing::info!(dir = %dir.display(), emptied_mib = had >> 20, "decoded store: new (another decoder, format or none before)");
         return Ok(Files { data, index, data_end: HEADER, index_end: HEADER });
     }
@@ -501,7 +520,7 @@ struct Batch {
 impl Batch {
     fn flush_data(&mut self, files: &Files) -> std::io::Result<()> {
         if !self.data.is_empty() {
-            files.data.write_all_at(&self.data, files.data_end - self.data.len() as u64)?;
+            super::write_all_at(&files.data, &self.data, files.data_end - self.data.len() as u64)?;
             self.data.clear();
         }
         Ok(())
@@ -559,7 +578,7 @@ impl Batch {
             files.data_end += bytes.len() as u64;
         } else {
             self.flush_data(files)?;
-            files.data.write_all_at(bytes, files.data_end)?;
+            super::write_all_at(&files.data, bytes, files.data_end)?;
             files.data_end += bytes.len() as u64;
         }
         let mut record = [0u8; INDEX_RECORD];
@@ -587,7 +606,7 @@ impl Batch {
         if self.records.is_empty() {
             return Ok(());
         }
-        let written = files.index.write_all_at(&self.records, files.index_end);
+        let written = super::write_all_at(&files.index, &self.records, files.index_end);
         let records = self.records.len() as u64;
         self.records.clear();
         if let Err(error) = written {
@@ -684,6 +703,7 @@ pub(super) struct FileId {
 impl FileId {
     pub(super) fn of(path: &str, file: &std::fs::File, shown: bool) -> Option<FileId> {
         let meta = file.metadata().ok()?;
+        let id = pengvin_gpu::fsx::identity(&meta);
         let lower = path.to_lowercase();
         // Overlaid mod files share the title's path with stock files (and across mod versions), so
         // mix the host identity (dev/ino/ctime) into the stored path and key hash while leaving
@@ -691,10 +711,7 @@ impl FileId {
         let path: Box<str> = if shown {
             format!(
                 "{lower}\0overlay:{:x}:{:x}:{:x}:{:x}",
-                meta.dev(),
-                meta.ino(),
-                meta.ctime(),
-                meta.ctime_nsec()
+                id.dev, id.ino, id.ctime, id.ctime_nsec
             )
             .into()
         } else {
@@ -703,10 +720,10 @@ impl FileId {
         Some(FileId {
             path_hash: path.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)),
             path,
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.size(),
-            time: (meta.mtime() as u64).wrapping_mul(1_000_000_000).wrapping_add(meta.mtime_nsec() as u64),
+            dev: id.dev,
+            ino: id.ino,
+            size: meta.len(),
+            time: (id.mtime as u64).wrapping_mul(1_000_000_000).wrapping_add(id.mtime_nsec as u64),
         })
     }
 

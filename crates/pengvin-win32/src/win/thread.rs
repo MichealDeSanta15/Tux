@@ -341,3 +341,273 @@ unsafe fn patch_once(sites: &[Site<'_>], pages: &[std::ops::Range<usize>], me: u
     drop(stopped);
     Step::Done(outcome)
 }
+
+// ---------------------------------------------------------------------------
+// Win32 thread API surface used by the HLE modules
+// ---------------------------------------------------------------------------
+
+pub use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+
+pub type HANDLE = *mut core::ffi::c_void;
+pub const CURRENT_THREAD_HANDLE: HANDLE = (-2isize) as HANDLE;
+
+pub fn GetCurrentProcess() -> HANDLE {
+    (-1isize) as HANDLE
+}
+
+pub fn GetCurrentThread() -> HANDLE {
+    CURRENT_THREAD_HANDLE
+}
+
+/// Sets a thread's priority; callers pass a live thread handle (or the pseudo current-thread
+/// handle).
+pub extern "win64" fn SetThreadPriority(hThread: HANDLE, nPriority: i32) -> i32 {
+    // SAFETY: forwarding to the OS thread API.
+    unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(hThread, nPriority) }
+}
+
+/// # Safety
+/// `hThread` is a live thread handle and `out` is writable.
+pub unsafe extern "win64" fn GetThreadGroupAffinity(hThread: HANDLE, out: *mut GROUP_AFFINITY) -> i32 {
+    // SAFETY: forwarding to the OS thread API.
+    unsafe { windows_sys::Win32::System::Threading::GetThreadGroupAffinity(hThread, out) }
+}
+
+/// The host thread ID behind a Win32 thread handle; 0 for the pseudo current-thread handle.
+pub fn linux_tid(thread: HANDLE) -> Option<i32> {
+    if thread == CURRENT_THREAD_HANDLE {
+        return Some(0);
+    }
+    if thread.is_null() {
+        return None;
+    }
+    // SAFETY: queries a handle the caller passed; 0 on failure.
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetThreadId(thread) };
+    (tid != 0).then_some(tid as i32)
+}
+
+/// The Win32 start address of a thread (and 0 for its parameter, which the OS does not expose).
+pub fn start_of(thread: HANDLE) -> Option<(usize, usize)> {
+    if thread.is_null() {
+        return None;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationThread(
+            thread: HANDLE,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            ret: *mut u32,
+        ) -> i32;
+    }
+    /// `ThreadQuerySetWin32StartAddress`
+    const CLASS: u32 = 9;
+    let mut start = 0usize;
+    // SAFETY: the class writes one pointer-sized start address.
+    let status = unsafe {
+        NtQueryInformationThread(
+            thread,
+            CLASS,
+            (&raw mut start).cast(),
+            std::mem::size_of::<usize>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    (status >= 0 && start != 0).then_some((start, 0))
+}
+
+/// # Safety
+/// As Win32 `CreateThread`: `start` is a valid Win64 entry point accepting `param`.
+pub unsafe extern "win64" fn CreateThread(
+    attributes: *const core::ffi::c_void,
+    stack_size: usize,
+    start: Option<unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32>,
+    param: *mut core::ffi::c_void,
+    flags: u32,
+    thread_id: *mut u32,
+) -> HANDLE {
+    let Some(start) = start else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the Win64 entry point has the same ABI as the Win32 thread start routine.
+    let start: windows_sys::Win32::System::Threading::LPTHREAD_START_ROUTINE = Some(unsafe {
+        std::mem::transmute::<unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32, unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(start)
+    });
+    // SAFETY: forwarding the caller's Win32 arguments.
+    unsafe {
+        windows_sys::Win32::System::Threading::CreateThread(
+            attributes.cast(),
+            stack_size,
+            start,
+            param,
+            flags,
+            thread_id,
+        )
+    }
+}
+
+/// Frame saved by [`run_catching_exit`] so a thread can jump out of `ExitThread` back to its
+/// nearest Rust boundary.
+#[repr(C, align(16))]
+struct ExitFrame {
+    gpr: [u64; 8],
+    rsp: u64,
+    rip: u64,
+    xmm: [u128; 10],
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(ExitFrame, rsp) == 0x40);
+    assert!(std::mem::offset_of!(ExitFrame, rip) == 0x48);
+    assert!(std::mem::offset_of!(ExitFrame, xmm) == 0x50);
+};
+
+thread_local! {
+    static EXIT_FRAME: Cell<*mut ExitFrame> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl pengvin_win32_thread_enter",
+    "pengvin_win32_thread_enter:",
+    // rcx = start_fn, rdx = param, r8 = frame
+    "push rbp",
+    "push rbx",
+    "push rdi",
+    "push rsi",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "sub rsp, 40",
+    "mov [r8 + 0x00], rbx",
+    "mov [r8 + 0x08], rbp",
+    "mov [r8 + 0x10], rdi",
+    "mov [r8 + 0x18], rsi",
+    "mov [r8 + 0x20], r12",
+    "mov [r8 + 0x28], r13",
+    "mov [r8 + 0x30], r14",
+    "mov [r8 + 0x38], r15",
+    "lea r9, [rsp + 104]",
+    "mov rax, [r9]",
+    "mov [r8 + 0x48], rax",
+    "add r9, 8",
+    "mov [r8 + 0x40], r9",
+    "movdqu [r8 + 0x50], xmm6",
+    "movdqu [r8 + 0x60], xmm7",
+    "movdqu [r8 + 0x70], xmm8",
+    "movdqu [r8 + 0x80], xmm9",
+    "movdqu [r8 + 0x90], xmm10",
+    "movdqu [r8 + 0xa0], xmm11",
+    "movdqu [r8 + 0xb0], xmm12",
+    "movdqu [r8 + 0xc0], xmm13",
+    "movdqu [r8 + 0xd0], xmm14",
+    "movdqu [r8 + 0xe0], xmm15",
+    "mov rax, rcx",
+    "mov rcx, rdx",
+    "call rax",
+    "add rsp, 40",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rsi",
+    "pop rdi",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+
+    ".p2align 4",
+    ".globl pengvin_win32_thread_exit",
+    "pengvin_win32_thread_exit:",
+    // rcx = frame, edx = exit_code
+    "mov eax, edx",
+    "movdqu xmm6, [rcx + 0x50]",
+    "movdqu xmm7, [rcx + 0x60]",
+    "movdqu xmm8, [rcx + 0x70]",
+    "movdqu xmm9, [rcx + 0x80]",
+    "movdqu xmm10, [rcx + 0x90]",
+    "movdqu xmm11, [rcx + 0xa0]",
+    "movdqu xmm12, [rcx + 0xb0]",
+    "movdqu xmm13, [rcx + 0xc0]",
+    "movdqu xmm14, [rcx + 0xd0]",
+    "movdqu xmm15, [rcx + 0xe0]",
+    "mov rbx, [rcx + 0x00]",
+    "mov rbp, [rcx + 0x08]",
+    "mov rdi, [rcx + 0x10]",
+    "mov rsi, [rcx + 0x18]",
+    "mov r12, [rcx + 0x20]",
+    "mov r13, [rcx + 0x28]",
+    "mov r14, [rcx + 0x30]",
+    "mov r15, [rcx + 0x38]",
+    "mov rsp, [rcx + 0x40]",
+    "jmp qword ptr [rcx + 0x48]",
+);
+
+unsafe extern "C" {
+    fn pengvin_win32_thread_enter(
+        start_fn: unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32,
+        param: *mut core::ffi::c_void,
+        frame: *mut ExitFrame,
+    ) -> u32;
+    fn pengvin_win32_thread_exit(frame: *const ExitFrame, exit_code: u32) -> !;
+}
+
+#[inline(never)]
+unsafe fn run_start_catching_exit(
+    start_fn: unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32,
+    param: *mut core::ffi::c_void,
+) -> u32 {
+    let mut frame = ExitFrame {
+        gpr: [0; 8],
+        rsp: 0,
+        rip: 0,
+        xmm: [0; 10],
+    };
+    let outer = EXIT_FRAME.with(|slot| slot.replace(&raw mut frame));
+    // SAFETY: `frame` lives on this stack frame for the whole trampoline call.
+    let code = unsafe { pengvin_win32_thread_enter(start_fn, param, &raw mut frame) };
+    EXIT_FRAME.with(|slot| slot.set(outer));
+    code
+}
+
+/// Ends the calling thread's current Rust call with `code`: `run_catching_exit` on this thread
+/// returns `Err(code)`; without one the thread exits through the OS.
+pub extern "win64" fn ExitThread(code: u32) -> ! {
+    let frame = EXIT_FRAME.with(Cell::get);
+    if frame.is_null() {
+        // SAFETY: no Rust catcher on this thread: exit the native thread.
+        unsafe { windows_sys::Win32::System::Threading::ExitThread(code) }
+    }
+    // SAFETY: `frame` is the live catcher frame for this thread.
+    unsafe { pengvin_win32_thread_exit(frame, code) }
+}
+
+/// Runs `f`, catching [`ExitThread`] with the exit code the thread asked for.
+pub fn run_catching_exit<F, T>(f: F) -> Result<T, u32>
+where
+    F: FnOnce() -> T,
+{
+    struct Call<F, T> {
+        f: Option<F>,
+        returned: Option<std::thread::Result<T>>,
+    }
+    unsafe extern "win64" fn run<F: FnOnce() -> T, T>(param: *mut core::ffi::c_void) -> u32 {
+        // SAFETY: `param` is the `Call<F, T>` below, alive for the whole trampoline call.
+        let call = unsafe { &mut *param.cast::<Call<F, T>>() };
+        if let Some(f) = call.f.take() {
+            call.returned = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
+        }
+        0
+    }
+    let mut call = Call { f: Some(f), returned: None };
+    // SAFETY: `call` outlives the trampoline call.
+    let code = unsafe { run_start_catching_exit(run::<F, T>, (&raw mut call).cast()) };
+    match call.returned {
+        Some(Ok(value)) => Ok(value),
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => Err(code),
+    }
+}

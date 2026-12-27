@@ -492,33 +492,50 @@ mod linux_backends {
 
     impl DynLib {
         fn open(names: &[&str]) -> Option<Self> {
-            for &name in names {
-                let Ok(cname) = CString::new(name) else {
-                    continue;
-                };
-                // SAFETY: NUL-terminated library name, RTLD_LAZY | RTLD_LOCAL.
-                let handle = unsafe { libc::dlopen(cname.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
-                if !handle.is_null() {
-                    return Some(Self { handle });
-                }
+            #[cfg(not(unix))]
+            {
+                let _ = names;
+                return None;
             }
-            None
+            #[cfg(unix)]
+            {
+                for &name in names {
+                    let Ok(cname) = CString::new(name) else {
+                        continue;
+                    };
+                    // SAFETY: NUL-terminated library name, RTLD_LAZY | RTLD_LOCAL.
+                    let handle = unsafe { libc::dlopen(cname.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+                    if !handle.is_null() {
+                        return Some(Self { handle });
+                    }
+                }
+                None
+            }
         }
 
         unsafe fn sym<F: Copy>(&self, name: &CStr) -> Option<F> {
-            // SAFETY: live dlopen handle and NUL-terminated symbol name.
-            let ptr = unsafe { libc::dlsym(self.handle, name.as_ptr()) };
-            if ptr.is_null() {
+            #[cfg(not(unix))]
+            {
+                let _ = name;
                 return None;
             }
-            // SAFETY: caller supplies the exact C function pointer type `F`.
-            Some(unsafe { std::mem::transmute_copy(&ptr) })
+            #[cfg(unix)]
+            {
+                // SAFETY: live dlopen handle and NUL-terminated symbol name.
+                let ptr = unsafe { libc::dlsym(self.handle, name.as_ptr()) };
+                if ptr.is_null() {
+                    return None;
+                }
+                // SAFETY: caller supplies the exact C function pointer type `F`.
+                Some(unsafe { std::mem::transmute_copy(&ptr) })
+            }
         }
     }
 
     impl Drop for DynLib {
         fn drop(&mut self) {
             if !self.handle.is_null() {
+                #[cfg(unix)]
                 // SAFETY: opened by `dlopen` in `DynLib::open`.
                 unsafe { libc::dlclose(self.handle) };
             }

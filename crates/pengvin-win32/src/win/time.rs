@@ -53,3 +53,10 @@ pub fn paced_counter() -> usize {
     }
     paced as *const () as usize
 }
+
+/// Records the wait the audio pump thread uses for paced sleeps. On Windows the pump sleeps
+/// through the OS scheduler, so there is nothing to replace.
+pub fn set_pump_wait(_wait: fn(u32) -> bool) {}
+
+/// Marks the calling thread as the audio pump; on Windows no special treatment is needed.
+pub fn mark_pump_thread() {}

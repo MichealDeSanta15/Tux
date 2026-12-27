@@ -141,6 +141,12 @@ pub mod avrt;
 #[cfg(unix)]
 pub mod com;
 #[cfg(unix)]
+pub mod file_hooks;
+#[cfg(unix)]
+pub mod file_overlay;
+#[cfg(unix)]
+pub mod keys;
+#[cfg(unix)]
 pub mod crt;
 #[cfg(unix)]
 pub mod d2d1;
@@ -207,9 +213,21 @@ pub mod xinput;
 #[cfg(unix)]
 mod keyboard_layout;
 #[cfg(windows)]
+pub mod achievements;
+#[cfg(windows)]
+pub mod com;
+#[cfg(windows)]
 pub mod file_hooks;
 #[cfg(windows)]
 pub mod file_overlay;
+#[cfg(windows)]
+#[path = "win/loader.rs"]
+pub mod loader;
+#[cfg(windows)]
+#[path = "win/xaudio2.rs"]
+pub mod xaudio2;
+#[cfg(windows)]
+pub mod xinput;
 #[cfg(windows)]
 #[path = "win/fs.rs"]
 pub mod fs;
@@ -226,8 +244,14 @@ pub mod psm;
 #[path = "win/settings.rs"]
 pub mod settings;
 #[cfg(windows)]
+#[path = "win/stubs.rs"]
+pub mod stubs;
+#[cfg(windows)]
 #[path = "win/steam_overlay.rs"]
 pub mod steam_overlay;
+#[cfg(windows)]
+#[path = "win/sync.rs"]
+pub mod sync;
 #[cfg(windows)]
 #[path = "win/thread.rs"]
 pub mod thread;

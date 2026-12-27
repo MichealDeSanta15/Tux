@@ -5,8 +5,77 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
+/// Positional read (`pread` on Unix, `seek_read` on Windows), safe for concurrent workers.
+pub(super) fn read_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        file.read_at(out, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        file.seek_read(out, offset)
+    }
+}
+
+/// Positional write of all of `buf` at `offset`.
+pub(super) fn write_all_at(file: &std::fs::File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        return file.write_all_at(buf, offset);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        while !buf.is_empty() {
+            match file.seek_write(buf, offset) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "failed to write whole buffer",
+                    ));
+                }
+                Ok(n) => {
+                    buf = &buf[n..];
+                    offset += n as u64;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Tells the OS the file cache behind `[offset, offset + len)` is not needed.
+pub(super) fn drop_cached(file: &std::fs::File, offset: i64, len: i64) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a live descriptor and a plain advisory call.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, len, libc::POSIX_FADV_DONTNEED) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, offset, len);
+    }
+}
+
+/// Asks the OS to read `[offset, offset + len)` ahead.
+pub(super) fn will_need(file: &std::fs::File, offset: i64, len: i64) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a live descriptor and a plain advisory call.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, len, libc::POSIX_FADV_WILLNEED) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, offset, len);
+    }
+}
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -448,7 +517,7 @@ impl Files {
 
     fn read_at(&self, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
         let _reading = pengvin_probe::waiting(pengvin_probe::Wait::Io, 0, 0);
-        self.first.read_at(out, offset)
+        read_at(&self.first, out, offset)
     }
 
     fn drop_cached(&self, offset: u64, len: usize) {
@@ -456,9 +525,7 @@ impl Files {
             return;
         };
         let _dropping = pengvin_probe::tally!("streaming: a read's file cache is dropped");
-        unsafe {
-            libc::posix_fadvise(self.first.as_raw_fd(), offset, len, libc::POSIX_FADV_DONTNEED);
-        }
+        drop_cached(&self.first, offset, len);
     }
 }
 
@@ -640,14 +707,7 @@ impl ReadAhead {
     }
 
     fn issue(self) {
-        unsafe {
-            libc::posix_fadvise(
-                self.file.as_raw_fd(),
-                self.offset,
-                self.len,
-                libc::POSIX_FADV_WILLNEED,
-            );
-        }
+        will_need(&self.file, self.offset, self.len);
     }
 }
 

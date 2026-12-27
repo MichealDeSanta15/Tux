@@ -49,15 +49,34 @@ unsafe impl Send for Bus {}
 
 static BUS: OnceLock<Result<std::sync::Mutex<Bus>, String>> = OnceLock::new();
 
+#[cfg(unix)]
+unsafe fn dlopen(name: &CStr) -> *mut c_void {
+    // SAFETY: NUL-terminated library name.
+    unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }
+}
+#[cfg(unix)]
+unsafe fn dlsym(lib: *mut c_void, name: &CStr) -> *mut c_void {
+    // SAFETY: live handle, NUL-terminated name.
+    unsafe { libc::dlsym(lib, name.as_ptr()) }
+}
+#[cfg(not(unix))]
+unsafe fn dlopen(_name: &CStr) -> *mut c_void {
+    std::ptr::null_mut()
+}
+#[cfg(not(unix))]
+unsafe fn dlsym(_lib: *mut c_void, _name: &CStr) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
 fn connect() -> Result<std::sync::Mutex<Bus>, String> {
     // SAFETY: NUL-terminated library name.
-    let lib = unsafe { libc::dlopen(c"libdbus-1.so.3".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    let lib = unsafe { dlopen(c"libdbus-1.so.3") };
     if lib.is_null() {
         return Err("no libdbus-1.so.3".into());
     }
     let sym = |name: &CStr| {
         // SAFETY: live handle, NUL-terminated name.
-        let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
+        let p = unsafe { dlsym(lib, name) };
         (!p.is_null()).then_some(p).ok_or_else(|| format!("no {} in libdbus", name.to_string_lossy()))
     };
     // SAFETY: each symbol has the `<dbus/dbus.h>` signature given.

@@ -718,14 +718,22 @@ fn version_has_requested(v: (u32, u32, u32)) -> bool {
 }
 
 fn dl_sym<F: Copy>(lib: *mut c_void, name: &str) -> Option<F> {
-    let cname = CString::new(name).ok()?;
-    // SAFETY: live dlopen handle and NUL-terminated name; caller names the exact C type.
-    let ptr = unsafe { libc::dlsym(lib, cname.as_ptr()) };
-    if ptr.is_null() {
+    #[cfg(not(unix))]
+    {
+        let _ = (lib, name);
         return None;
     }
-    // SAFETY: the pointer is a function of type F per the PipeWire ABI listed above.
-    Some(unsafe { std::mem::transmute_copy(&ptr) })
+    #[cfg(unix)]
+    {
+        let cname = CString::new(name).ok()?;
+        // SAFETY: live dlopen handle and NUL-terminated name; caller names the exact C type.
+        let ptr = unsafe { libc::dlsym(lib, cname.as_ptr()) };
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: the pointer is a function of type F per the PipeWire ABI listed above.
+        Some(unsafe { std::mem::transmute_copy(&ptr) })
+    }
 }
 
 fn sym<F: Copy>(lib: *mut c_void, name: &str) -> Result<F, String> {
@@ -810,8 +818,17 @@ fn connect(
 
 fn open_stream(spec: AudioSpec, sinks: Arc<Mutex<Vec<Arc<SharedState>>>>) -> Result<StreamGuard, String> {
     static LIB: OnceLock<usize> = OnceLock::new();
-    let lib = *LIB.get_or_init(|| unsafe {
-        libc::dlopen(c"libpipewire-0.3.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) as usize
+    let lib = *LIB.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            // SAFETY: NUL-terminated library name; caller names the exact C type.
+            unsafe { libc::dlopen(c"libpipewire-0.3.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) as usize }
+        }
+        #[cfg(not(unix))]
+        {
+            // PipeWire is a Linux sound server; there is none on Windows.
+            0
+        }
     }) as *mut c_void;
     if lib.is_null() {
         return Err("libpipewire-0.3.so.0 not found".into());

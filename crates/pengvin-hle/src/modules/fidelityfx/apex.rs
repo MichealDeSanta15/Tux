@@ -110,10 +110,26 @@ extern "win64" fn locale() -> u32 {
     0x409
 }
 extern "win64" fn environment() -> *mut u16 {
-    unsafe { libc::calloc(2, 2).cast() }
+    #[cfg(unix)]
+    {
+        // SAFETY: two zeroed UTF-16 units.
+        unsafe { libc::calloc(2, 2).cast() }
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: a four-byte zeroed block from the process heap (an empty environment block).
+        unsafe { win::winmem::heap_alloc(8, 4).cast() }
+    }
 }
 unsafe extern "win64" fn free_environment(p: *mut c_void) -> i32 {
-    unsafe { libc::free(p) };
+    #[cfg(unix)]
+    unsafe {
+        libc::free(p)
+    };
+    #[cfg(windows)]
+    {
+        win::winmem::heap_free(p);
+    }
     1
 }
 extern "win64" fn exit_thread(_: usize, code: u32) -> ! {
@@ -130,7 +146,14 @@ unsafe extern "win64" fn heap_size(heap: usize, _: u32, p: *mut c_void) -> usize
     if heap != process_heap() || p.is_null() {
         return usize::MAX;
     }
-    unsafe { libc::malloc_usable_size(p) }
+    #[cfg(unix)]
+    {
+        unsafe { libc::malloc_usable_size(p) }
+    }
+    #[cfg(windows)]
+    {
+        win::winmem::heap_size(p)
+    }
 }
 unsafe extern "win64" fn heap_resize(
     heap: usize,
@@ -141,10 +164,19 @@ unsafe extern "win64" fn heap_resize(
     if heap != process_heap() || p.is_null() || flags & 16 != 0 {
         return std::ptr::null_mut();
     }
-    let old = unsafe { libc::malloc_usable_size(p) };
-    let result = unsafe { libc::realloc(p, n.max(1)) };
-    if !result.is_null() && flags & 8 != 0 && n > old {
-        unsafe { result.cast::<u8>().add(old).write_bytes(0, n - old) };
+    #[cfg(unix)]
+    {
+        let old = unsafe { libc::malloc_usable_size(p) };
+        let result = unsafe { libc::realloc(p, n.max(1)) };
+        if !result.is_null() && flags & 8 != 0 && n > old {
+            // SAFETY: the reallocated block is at least the requested size.
+            unsafe { result.cast::<u8>().add(old).write_bytes(0, n - old) };
+        }
+        result
     }
-    result
+    #[cfg(windows)]
+    {
+        // HEAP_REALLOC_IN_PLACE_ONLY (16) was refused above; HEAP_ZERO_MEMORY (8) is passed on.
+        win::winmem::heap_realloc(flags & 8, p, n.max(1))
+    }
 }

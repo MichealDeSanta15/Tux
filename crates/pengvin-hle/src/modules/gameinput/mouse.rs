@@ -7,6 +7,7 @@ use super::{
     merged, pc_keyboard,
 };
 
+#[cfg_attr(windows, path = "mouse/native_win.rs")]
 mod native;
 pub(super) use native::{
     minigame_stick, next_snapshot_seq, read, read_native, read_native_with, read_with,
