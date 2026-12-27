@@ -44,6 +44,7 @@ pengvin-formats = { path = "crates/pengvin-formats" }
 pengvin-game = { path = "crates/pengvin-game" }
 pengvin-win32 = { path = "crates/pengvin-win32" }
 pengvin-linux = { path = "crates/pengvin-linux" }
+pengvin-windows = { path = "crates/pengvin-windows" }
 rico = { path = "crates/rico" }
 pengvin-probe = { path = "crates/pengvin-probe" }
 pengvin-profile = { path = "crates/pengvin-profile", default-features = false }
