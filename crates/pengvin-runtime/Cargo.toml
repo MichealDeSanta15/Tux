@@ -17,7 +17,6 @@ pengvin-probe.workspace = true
 pengvin-pe.workspace = true
 pengvin-mod.workspace = true
 pengvin-win32.workspace = true
-pengvin-linux.workspace = true
 rico.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,9 +28,15 @@ image.workspace = true
 resvg.workspace = true
 tracing.workspace = true
 blake3.workspace = true
-libc.workspace = true
 libloading = "0.8.9"
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+pengvin-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+pengvin-windows.workspace = true
 
 [lints]
 workspace = true

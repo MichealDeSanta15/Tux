@@ -130,6 +130,11 @@ impl FaultContext<'_> {
     pub fn raw(&mut self) -> &mut CONTEXT {
         self.ctx
     }
+
+    /// Clears the direction flag in the resumed thread's RFLAGS (the platform ABI requires DF clear).
+    pub fn clear_direction_flag(&mut self) {
+        self.ctx.EFlags &= !0x0400;
+    }
 }
 
 /// Runs in the exception handler: must not block, allocate or take a contended lock.

@@ -43,3 +43,13 @@ pub extern "win64" fn GetTickCount64() -> u64 {
     // SAFETY: no arguments.
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
 }
+
+/// A `QueryPerformanceCounter` entry point that titled code's polling loops can be redirected to.
+/// On Windows the OS counter is already cheap to poll, so this simply forwards.
+pub fn paced_counter() -> usize {
+    unsafe extern "win64" fn paced(out: *mut i64) -> BOOL {
+        // SAFETY: the caller passes a valid out-pointer (checked for null inside).
+        unsafe { QueryPerformanceCounter(out) }
+    }
+    paced as *const () as usize
+}
