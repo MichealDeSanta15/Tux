@@ -118,7 +118,6 @@ std::arch::global_asm!(
     concat!(
         "
         .globl victory_replay_thunk
-        .type victory_replay_thunk, @function
     victory_replay_thunk:
         mov rax, gs:[0x58]
         add rax, [rip + {tls_slot}]

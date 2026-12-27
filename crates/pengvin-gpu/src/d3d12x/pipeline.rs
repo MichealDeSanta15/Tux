@@ -5865,6 +5865,22 @@ fn code_array_bytes(spirv: &[u32]) -> usize {
     bytes
 }
 
+#[cfg(windows)]
+fn thread_cpu() -> std::time::Duration {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut creation, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the pseudo current-thread handle and four valid out-pointers.
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut creation, &mut exit, &mut kernel, &mut user) };
+    if ok == 0 {
+        return std::time::Duration::ZERO;
+    }
+    let ticks = |ft: FILETIME| (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    std::time::Duration::from_nanos((ticks(kernel) + ticks(user)).saturating_mul(100))
+}
+
+#[cfg(not(windows))]
 fn thread_cpu() -> std::time::Duration {
     #[repr(C)]
     struct Timespec {

@@ -4761,6 +4761,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "tracing",
+ "windows-sys 0.61.2",
  "zlib-rs",
  "zstd",
 ]

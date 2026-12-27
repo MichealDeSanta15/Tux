@@ -44,8 +44,6 @@ static SINK: AtomicUsize = AtomicUsize::new(0);
 core::arch::global_asm!(
     ".text",
     ".globl pengvin_gate_store_hook",
-    ".hidden pengvin_gate_store_hook",
-    ".type pengvin_gate_store_hook, @function",
     "pengvin_gate_store_hook:",
     "sub rsp, 0x28",
     "call qword ptr [rip + {original}]",
@@ -92,7 +90,6 @@ core::arch::global_asm!(
     "popfq",
     "lea rsp, [rsp + 0x28]",
     "ret",
-    ".size pengvin_gate_store_hook, . - pengvin_gate_store_hook",
     original = sym ORIGINAL,
     sink = sym SINK,
 );
@@ -103,8 +100,6 @@ core::arch::global_asm!(
 core::arch::global_asm!(
     ".text",
     ".globl pengvin_gate_init_stub",
-    ".hidden pengvin_gate_init_stub",
-    ".type pengvin_gate_init_stub, @function",
     "pengvin_gate_init_stub:",
     "pushfq",
     "push rax",
@@ -145,7 +140,6 @@ core::arch::global_asm!(
     "pop rax",
     "popfq",
     "ret",
-    ".size pengvin_gate_init_stub, . - pengvin_gate_init_stub",
     sink = sym SINK,
 );
 

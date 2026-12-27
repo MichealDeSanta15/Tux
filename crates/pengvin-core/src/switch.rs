@@ -163,19 +163,37 @@ pub struct Listed(pub Option<&'static Switch>);
 
 const _: () = assert!(size_of::<Listed>() == 8);
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     static __start_pvswitches: usize;
     static __stop_pvswitches: usize;
 }
 
+#[cfg(not(windows))]
 #[used]
 #[unsafe(link_section = "pvswitches")]
 static FIRST: Listed = Listed(None);
 
+/// On Windows (PE) there are no `__start_`/`__stop_` section symbols: each declared switch adds
+/// itself through a C initializer in `.CRT$XCU`, which the CRT runs before `main`.
+#[cfg(windows)]
+static REGISTRY: std::sync::Mutex<Vec<&'static Switch>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn register(switch: &'static Switch) {
+    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).push(switch);
+}
+
 pub fn all() -> Vec<&'static Switch> {
-    let (start, stop) = (&raw const __start_pvswitches, &raw const __stop_pvswitches);
-    let listed = unsafe { std::slice::from_raw_parts(start.cast::<Listed>(), stop.offset_from(start) as usize) };
-    let mut all: Vec<_> = listed.iter().filter_map(|listed| listed.0).collect();
+    #[cfg(not(windows))]
+    let mut all: Vec<_> = {
+        let (start, stop) = (&raw const __start_pvswitches, &raw const __stop_pvswitches);
+        let listed = unsafe { std::slice::from_raw_parts(start.cast::<Listed>(), stop.offset_from(start) as usize) };
+        listed.iter().filter_map(|listed| listed.0).collect()
+    };
+    #[cfg(windows)]
+    let mut all: Vec<_> = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).clone();
     all.sort_unstable_by_key(|switch| switch.key);
     all
 }
@@ -219,9 +237,23 @@ macro_rules! switch {
         )$(.$mark())*;
         $(#[$meta])*
         const _: () = {
-            #[used]
-            #[unsafe(link_section = "pvswitches")]
-            static LISTED: $crate::switch::Listed = $crate::switch::Listed(::std::option::Option::Some(&$name));
+            #[cfg(not(windows))]
+            {
+                #[used]
+                #[unsafe(link_section = "pvswitches")]
+                static LISTED: $crate::switch::Listed = $crate::switch::Listed(::std::option::Option::Some(&$name));
+            }
+            #[cfg(windows)]
+            {
+                #[used]
+                #[unsafe(link_section = ".CRT$XCU")]
+                static REGISTER: extern "C" fn() = {
+                    extern "C" fn register() {
+                        $crate::switch::register(&$name);
+                    }
+                    register
+                };
+            }
         };
     };
     (@changed) => { ::std::option::Option::None };

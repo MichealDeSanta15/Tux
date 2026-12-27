@@ -2897,25 +2897,28 @@ unsafe extern "C" {
 
 impl VulkanLibrary {
     pub fn load() -> Result<Self, String> {
-
-        {
-            const RTLD_NOW: i32 = 2;
-            const RTLD_LOCAL: i32 = 0;
-            let handle = unsafe { dlopen(c"libvulkan.so.1".as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-            if handle.is_null() {
-                return Err("failed to load libvulkan.so.1".into());
-            }
-            let sym = unsafe { dlsym(handle, c"vkGetInstanceProcAddr".as_ptr()) };
-            if sym.is_null() {
-                return Err("libvulkan.so.1 has no vkGetInstanceProcAddr".into());
-            }
-            let get_instance_proc_addr: PFN_vkGetInstanceProcAddr =
-                unsafe { std::mem::transmute_copy(&sym) };
-            Ok(Self {
-                _handle: handle,
-                get_instance_proc_addr,
-            })
+        #[cfg(windows)]
+        let library = c"vulkan-1.dll";
+        #[cfg(not(windows))]
+        let library = c"libvulkan.so.1";
+        const RTLD_NOW: i32 = 2;
+        const RTLD_LOCAL: i32 = 0;
+        // SAFETY: a NUL-terminated library name.
+        let handle = unsafe { crate::dl::open_raw(library.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+        if handle.is_null() {
+            return Err(format!("failed to load {}", library.to_string_lossy()));
         }
+        // SAFETY: a live library handle and a NUL-terminated symbol name.
+        let sym = unsafe { crate::dl::symbol(handle, c"vkGetInstanceProcAddr") };
+        if sym.is_null() {
+            return Err(format!("{} has no vkGetInstanceProcAddr", library.to_string_lossy()));
+        }
+        let get_instance_proc_addr: PFN_vkGetInstanceProcAddr =
+            unsafe { std::mem::transmute_copy(&sym) };
+        Ok(Self {
+            _handle: handle,
+            get_instance_proc_addr,
+        })
     }
 
     /// # Safety

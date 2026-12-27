@@ -85,8 +85,6 @@ struct Saved {
 core::arch::global_asm!(
     ".text",
     ".globl pengvin_title_write_seen",
-    ".hidden pengvin_title_write_seen",
-    ".type pengvin_title_write_seen, @function",
     "pengvin_title_write_seen:",
     // [rsp] the stub's return, [rsp+8] the kind.
     "pushfq",
@@ -129,7 +127,6 @@ core::arch::global_asm!(
     "pop rax",
     "popfq",
     "ret",
-    ".size pengvin_title_write_seen, . - pengvin_title_write_seen",
     seen = sym seen,
 );
 

@@ -46,7 +46,6 @@ unsafe extern "C" {
 std::arch::global_asm!(
     "
     .globl pengvin_after_thunk
-    .type pengvin_after_thunk, @function
 pengvin_after_thunk:
     push rcx
     push rdx

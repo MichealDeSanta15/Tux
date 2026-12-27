@@ -38,6 +38,7 @@ pengvin-linux.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 pengvin-windows.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [build-dependencies]
 jobserver = "0.1.35"
