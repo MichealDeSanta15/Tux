@@ -1848,7 +1848,6 @@ impl VkCard {
 
     /// Shows `len` bytes of `fd` from `start` at `at`, all in a hole and in no other heap shown
     /// there; the card then reads and writes them in RAM, where the CPU sees them at once.
-    #[cfg(unix)]
     fn show_from_host(&mut self, at: u64, len: u64, fd: RawFd, start: u64) -> Result<(), VkResult> {
         let unsupported = VK_ERROR_FEATURE_NOT_PRESENT;
         let lo = self.offset(at)?;
@@ -1865,16 +1864,19 @@ impl VkCard {
                 return Err(unsupported);
             }
             self.clear_gaps_when_idle()?;
+            // Keep the hole above this heap covered until the import is placed: an import takes
+            // a free range in the hole, and the Windows NVIDIA driver takes the range right
+            // after the heap's own buffer, where the next heap's buffer has to land. Covered
+            // there, the driver places the imported memory in the hole below the heaps.
+            if let Some(hole_end) = self.pieces.holes().map(|(_, end)| end).find(|&hole_end| hole_end > end)
+                && let Ok(gap) = self.sparse_at(end, hole_end - end)
+            {
+                self.gaps.push((end, hole_end, gap));
+            }
             self.show_cleared(lo, len, bytes, fd, start, query)
         });
         self.back_gaps();
         shown
-    }
-
-    /// Importing a RAM mapping as card memory is not available on Windows yet.
-    #[cfg(windows)]
-    fn show_from_host(&mut self, _at: u64, _len: u64, _fd: RawFd, _start: u64) -> Result<(), VkResult> {
-        Err(VK_ERROR_FEATURE_NOT_PRESENT)
     }
 
     fn show_cleared(
@@ -2071,8 +2073,9 @@ impl VkCard {
             return Err(VK_ERROR_FEATURE_NOT_PRESENT);
         }
         // The buffer is placed by capture replay, so its memory is allocated for it. An import
-        // takes no address of its own: NVIDIA gives it the lowest free range, in the hole
-        // below the heaps.
+        // takes no address of its own: NVIDIA gives it a free range in the hole (`show_from_host`
+        // keeps the hole above the heap covered while importing so it lands below the heaps'
+        // window, where no later heap's buffer has to go).
         let flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT | VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
         let memory = self.host_memory(query, shown, len, needs.memoryTypeBits, flags)?;
         shown.memory = memory;

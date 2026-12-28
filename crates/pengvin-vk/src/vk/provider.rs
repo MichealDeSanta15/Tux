@@ -485,6 +485,54 @@ struct Pool {
     bytes: u64,
     grain: u64,
     home: Option<CardHome>,
+    /// On Windows each pool is its own section; this is a read/write view of it, mapped once.
+    #[cfg(windows)]
+    view: std::sync::OnceLock<usize>,
+}
+
+#[cfg(windows)]
+impl Pool {
+    /// The pool's section mapped read/write, on first use; its pages are the title's pages.
+    fn view(&self) -> Result<*const u8, VkResult> {
+        let view = *self.view.get_or_init(|| {
+            let Some(section) = pengvin_linux::sys::desc::handle(self.fd.as_raw_fd()) else {
+                return 0;
+            };
+            // SAFETY: the section handle is live while this pool holds `fd`; the whole
+            // pagefile-backed section is mapped and stays mapped until the pool is dropped.
+            let mapped = unsafe {
+                windows_sys::Win32::System::Memory::MapViewOfFile(
+                    section,
+                    windows_sys::Win32::System::Memory::FILE_MAP_ALL_ACCESS,
+                    0,
+                    0,
+                    0,
+                )
+            };
+            mapped.Value as usize
+        });
+        if view == 0 {
+            Err(VK_ERROR_OUT_OF_HOST_MEMORY)
+        } else {
+            Ok(view as *const u8)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if let Some(&view) = self.view.get()
+            && view != 0
+        {
+            // SAFETY: the view came from MapViewOfFile in `Pool::view` and is unmapped once here,
+            // before the section's descriptor is closed.
+            let address = windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: view as *mut std::ffi::c_void,
+            };
+            unsafe { windows_sys::Win32::System::Memory::UnmapViewOfFile(address) };
+        }
+    }
 }
 
 pub(super) struct Ranges<T>(pub(super) BTreeMap<u64, (u64, T)>);
@@ -808,11 +856,20 @@ impl feed::Title for Shown {
         .map(|()| true)
     }
 
-    /// Pools have no file on Windows: reads come from copies the feed keeps instead.
+    /// On Windows a pool is a pagefile-backed section: its bytes are read from a view of it.
     #[cfg(windows)]
-    fn read(&self, pool: u64, _offset: u64, _out: &mut [u8]) -> Result<bool, VkResult> {
-        let _ = self.pools.get(&pool);
-        Ok(false)
+    fn read(&self, pool: u64, offset: u64, out: &mut [u8]) -> Result<bool, VkResult> {
+        let Some(made) = self.pools.get(&pool) else {
+            return Ok(false);
+        };
+        if offset.checked_add(out.len() as u64).is_none_or(|end| end > made.bytes) {
+            return Err(VK_ERROR_MEMORY_MAP_FAILED);
+        }
+        let view = made.view()?;
+        // SAFETY: the pool's view covers `bytes`, the range was checked against it, and the view
+        // stays mapped while `made` is in `self.pools` under the caller's lock on `Shown`.
+        unsafe { std::ptr::copy_nonoverlapping(view.add(offset as usize), out.as_mut_ptr(), out.len()) };
+        Ok(true)
     }
 
     #[cfg(windows)]
@@ -920,8 +977,18 @@ impl feed::Title for Shown {
     }
 
     #[cfg(windows)]
-    fn write_pool(&self, _pool: u64, _offset: u64, _bytes: &[u8]) -> Result<bool, VkResult> {
-        Ok(false)
+    fn write_pool(&self, pool: u64, offset: u64, bytes: &[u8]) -> Result<bool, VkResult> {
+        let Some(made) = self.pools.get(&pool) else {
+            return Ok(false);
+        };
+        if offset.checked_add(bytes.len() as u64).is_none_or(|end| end > made.bytes) {
+            return Err(VK_ERROR_MEMORY_MAP_FAILED);
+        }
+        let view = made.view()?;
+        // SAFETY: as in `read`: the range lies inside the pool's mapped section view, whose pages
+        // are the title's own pages for this pool.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), view.add(offset as usize) as *mut u8, bytes.len()) };
+        Ok(true)
     }
 
     #[cfg(unix)]
@@ -1085,6 +1152,8 @@ impl Shown {
             bytes,
             grain,
             home: None,
+            #[cfg(windows)]
+            view: std::sync::OnceLock::new(),
         };
         self.end = end;
         self.made += 1;
