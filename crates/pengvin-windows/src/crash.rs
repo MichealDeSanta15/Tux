@@ -174,7 +174,16 @@ fn fault_name(code: u32) -> &'static str {
 }
 
 unsafe fn on_crash(code: u32, info: &FaultInfo, ctx: &mut FaultContext) -> bool {
-    if REPORTING.swap(true, Ordering::AcqRel) {
+    let breakpoint = code == 0x8000_0003;
+    if breakpoint {
+        // A title assert can be hit in a loop (a wait helper called again and again): print the
+        // first two dumps and then step over the `int3` silently.
+        static BREAKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if BREAKS.fetch_add(1, Ordering::Relaxed) >= 2 {
+            ctx.set_rip(info.at + 1);
+            return true;
+        }
+    } else if REPORTING.swap(true, Ordering::AcqRel) {
         return false;
     }
     external::exception_from_fault(code, info, ctx);
@@ -282,6 +291,12 @@ unsafe fn on_crash(code: u32, info: &FaultInfo, ctx: &mut FaultContext) -> bool 
     }
     rsp = 0;
     let _ = rsp;
+    if breakpoint {
+        // The title's asserts are `int3` inside non-fatal checks followed by cleanup: step over
+        // the byte and let the title carry on instead of treating the breakpoint as fatal.
+        ctx.set_rip(info.at + 1);
+        return true;
+    }
     false
 }
 

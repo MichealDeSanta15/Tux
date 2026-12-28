@@ -5673,6 +5673,19 @@ pub fn fill<E>(at: u64, len: usize, produce: impl FnOnce(&mut [u8]) -> Result<()
         }
         Err(why) => {
             refused(1, to, len, &why);
+            {
+                static NEAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = NEAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 8 {
+                    let around = pengvin_linux::mem::around(to);
+                    let info = pengvin_linux::mem::query(to);
+                    let near: Vec<_> = pengvin_linux::mem::rows()
+                        .into_iter()
+                        .filter(|row| row.range.end.saturating_add(0x100000) >= to && row.range.start <= to.saturating_add(0x100000))
+                        .collect();
+                    tracing::warn!(at = format_args!("{to:#x}"), len, ?around, ?info, rows = ?near, "fill: pin refused near rows");
+                }
+            }
             return None;
         }
     };
