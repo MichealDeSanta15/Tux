@@ -315,30 +315,47 @@ fn watch_loop() {
         for (clock, value) in reached.iter_mut() {
             *value = vk.semaphore_read(*clock).unwrap_or(0);
         }
-        let (retired, finished) = {
+        let (retired, finished, lost) = {
             let mut state = w.state.lock().unwrap_or_else(|e| e.into_inner());
             let finished = state.take_completed_submissions(|clock, value| {
                 reached.iter().any(|&(sem, now)| sem == clock && now >= value)
             });
+            // NVIDIA's driver answers UINT64_MAX from vkGetSemaphoreCounterValue for timeline
+            // semaphores once the device is lost: never let that reach a title fence, whose poll
+            // reads -1 as "never signaled" and asserts in a loop. Report the loss instead.
+            let mut lost = false;
             advance_fences_after_drain(
                 &mut state.fences,
-                |sem| vk.semaphore_value(sem),
+                |sem| {
+                    let v = vk.semaphore_value(sem);
+                    if v >= (1u64 << 63) {
+                        lost = true;
+                    }
+                    v
+                },
                 || {
                     let _copying = idle::doing(idle::What::Readback);
                     super::readback::drain_completed();
                 },
                 |ptr, now| {
+                    if now >= (1u64 << 63) {
+                        return;
+                    }
                     let f = fence(ptr as This);
                     f.value.fetch_max(now, Ordering::Release);
                     dispatch_events(f, now);
                     idle::told(f.semaphore, now);
                 },
             );
-            (state.end_wait(), finished)
+            (state.end_wait(), finished, lost)
         };
         drop(finished);
         for sem in retired {
             vk.ctx.destroy_semaphore(sem);
+        }
+        if lost {
+            super::report_failure("VK_ERROR_DEVICE_LOST in vkGetSemaphoreCounterValue", true);
+            return;
         }
         if w.stopping.load(Ordering::Acquire) {
             break;
@@ -456,7 +473,10 @@ extern "win64" fn completed(this: This) -> u64 {
         && let Some(vk) = backend::get()
     {
         let hw = vk.semaphore_value(f.semaphore);
-        if hw > val {
+        if hw >= (1u64 << 63) {
+            // The driver answers UINT64_MAX for a timeline semaphore once the device is lost.
+            super::report_failure("VK_ERROR_DEVICE_LOST in vkGetSemaphoreCounterValue", true);
+        } else if hw > val {
             publish(f, hw);
             val = hw;
         }
@@ -542,6 +562,9 @@ fn wait_for_fence_value(f: &Fence, value: u64, wait: impl FnOnce() -> Option<u64
 }
 
 fn publish(f: &Fence, reached: u64) {
+    if reached >= (1u64 << 63) {
+        return;
+    }
     super::readback::drain_completed();
     f.value.fetch_max(reached, Ordering::Release);
     dispatch_events(f, reached);
@@ -595,7 +618,12 @@ fn wait_signaled(f: &Fence, target: u64) -> bool {
     {
         return false;
     }
-    publish(f, vk.semaphore_value(f.semaphore).max(target));
+    let reached = vk.semaphore_value(f.semaphore);
+    if reached >= (1u64 << 63) {
+        super::report_failure("VK_ERROR_DEVICE_LOST in vkGetSemaphoreCounterValue", true);
+        return false;
+    }
+    publish(f, reached.max(target));
     true
 }
 

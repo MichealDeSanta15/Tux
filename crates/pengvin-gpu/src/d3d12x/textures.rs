@@ -5676,14 +5676,24 @@ pub fn fill<E>(at: u64, len: usize, produce: impl FnOnce(&mut [u8]) -> Result<()
             {
                 static NEAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let n = NEAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if n < 8 {
+                if n < 4 {
                     let around = pengvin_linux::mem::around(to);
                     let info = pengvin_linux::mem::query(to);
-                    let near: Vec<_> = pengvin_linux::mem::rows()
+                    let holds = pengvin_linux::mem::holds();
+                    let mut reserved: Vec<_> = pengvin_linux::mem::rows()
                         .into_iter()
-                        .filter(|row| row.range.end.saturating_add(0x100000) >= to && row.range.start <= to.saturating_add(0x100000))
+                        .filter(|row| row.state == pengvin_linux::mem::State::Reserved)
+                        .map(|row| (row.range.start, row.range.end))
                         .collect();
-                    tracing::warn!(at = format_args!("{to:#x}"), len, ?around, ?info, rows = ?near, "fill: pin refused near rows");
+                    reserved.sort_unstable();
+                    reserved.dedup();
+                    let near: Vec<_> = reserved
+                        .iter()
+                        .filter(|(s, e)| *e >= to.saturating_sub(0x10_0000_0000) && *s <= to.saturating_add(0x10_0000_0000))
+                        .map(|(s, e)| format!("{s:#x}..{e:#x}"))
+                        .collect();
+                    let total = reserved.len();
+                    tracing::warn!(at = format_args!("{to:#x}"), len, ?around, ?info, holds = ?holds, total, near = ?near, "fill: pin refused near rows");
                 }
             }
             return None;

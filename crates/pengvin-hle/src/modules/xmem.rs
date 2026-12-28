@@ -251,13 +251,17 @@ pub(crate) fn virtual_alloc(
             );
         }
     }
-    if base.is_null() {
-        tracing::debug!(
+    if base.is_null() && size >= 64 << 20 {
+        tracing::info!(
             size,
             kind = format_args!("{kind:#x}"),
             flags = format_args!("{flags:#x}"),
+            protect = format_args!("{asked:#x}"),
+            reserved,
+            backed,
+            placeholder,
             at = format_args!("{at:p}"),
-            "XMemVirtualAlloc"
+            "XMemVirtualAlloc big"
         );
     }
     if !at.is_null() && spanned {

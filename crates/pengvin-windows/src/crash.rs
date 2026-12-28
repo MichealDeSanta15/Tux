@@ -223,6 +223,58 @@ unsafe fn on_crash(code: u32, info: &FaultInfo, ctx: &mut FaultContext) -> bool 
         c.R10, c.R11, c.R12, c.R13
     ));
     text.push_str(&format!("r14={:#018x} r15={:#018x}\n", c.R14, c.R15));
+    if breakpoint {
+        let rdi = c.Rdi as usize;
+        let rsi = c.Rsi as usize;
+        let mut word = [0u8; 8];
+        let val = if rdi != 0 && fault::read(rdi, &mut word) {
+            format!("{:#018x}", u64::from_le_bytes(word))
+        } else {
+            "<unreadable>".to_owned()
+        };
+        text.push_str(&format!(
+            "breakpoint: rdi={rdi:#x} *rdi={val} rsi={rsi:#x} rbx={:#x}\n",
+            c.Rbx
+        ));
+        text.push_str(&format!("  rdi memory: {}\n", describe_address(rdi)));
+        let around = crate::mem::around(rdi);
+        let info_q = crate::mem::query(rdi);
+        text.push_str(&format!("  rdi table: around={around:?} query={info_q:?}\n"));
+        let near: Vec<_> = crate::mem::rows()
+            .into_iter()
+            .filter(|row| row.range.end.saturating_add(0x200_0000) >= rdi && row.range.start <= rdi.saturating_add(0x200_0000))
+            .map(|row| format!("{:#x}..{:#x} {:?} {:?} {}", row.range.start, row.range.end, row.state, row.source, row.access.bits()))
+            .collect();
+        let shown = near.len().min(24);
+        text.push_str(&format!("  rdi rows ({} of {}): {:?}\n", shown, near.len(), &near[..shown]));
+        if (0x800000..0xc00000).contains(&rdi) {
+            let base = rdi & !0x7f;
+            let mut q = [0u8; 8];
+            let mut words = Vec::new();
+            for k in 0..16usize {
+                let a = base + k * 8;
+                if fault::read(a, &mut q) {
+                    words.push(format!("{a:#x}={:#x}", u64::from_le_bytes(q)));
+                }
+            }
+            text.push_str(&format!("  fence slot: {}\n", words.join(" ")));
+        }
+        // Plausible return addresses on the stack (inside the title image, where its code lives).
+        let mut rsp = c.Rsp as usize;
+        let mut q = [0u8; 8];
+        let mut chain = Vec::new();
+        for i in 0..256usize {
+            let a = rsp.wrapping_add(i * 8);
+            if !fault::read(a, &mut q) {
+                break;
+            }
+            let v = u64::from_le_bytes(q) as usize;
+            if (0x14000_1000..0x145f4_1000).contains(&v) {
+                chain.push(format!("+{:#x}:{v:#x}", i * 8));
+            }
+        }
+        text.push_str(&format!("  stack code-ish: {}\n", chain.join(" ")));
+    }
     let code_bytes = instruction_bytes_in_page(info.at);
     text.push_str("code ");
     if code_bytes.is_empty() {

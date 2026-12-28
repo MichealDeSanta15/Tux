@@ -350,6 +350,25 @@ pub unsafe fn VirtualAlloc2(
             "winmem: VirtualAlloc2 refused"
         );
     }
+    {
+        let at = got as usize;
+        let huge = size >= (1usize << 30) || (allocationtype & (MEM_REPLACE_PLACEHOLDER | MEM_RESERVE_PLACEHOLDER)) != 0;
+        let near = (0x8_0000_0000usize..0x9_0000_0000usize).contains(&at)
+            || (0x8_0000_0000usize..0x9_0000_0000usize).contains(&(baseaddress as usize))
+            || (0x40_0000usize..0x100_0000usize).contains(&at)
+            || (0x40_0000usize..0x100_0000usize).contains(&(baseaddress as usize));
+        if huge || near {
+            tracing::info!(
+                target: "winmem_trace",
+                base = format_args!("{baseaddress:p}"),
+                size = format_args!("{size:#x}"),
+                kind = format_args!("{allocationtype:#x}"),
+                protect = format_args!("{pageprotection:#x}"),
+                at = format_args!("{got:p}"),
+                "VirtualAlloc2"
+            );
+        }
+    }
     got
 }
 
@@ -513,6 +532,22 @@ pub unsafe extern "win64" fn VirtualFree(
             _ => false,
         },
     );
+    {
+        let near = (0x8_0000_0000usize..0x9_0000_0000usize).contains(&at)
+            || dwsize >= (1usize << 30)
+            || (dwfreetype & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS)) != 0
+            || at < 0x100_0000;
+        if near {
+            tracing::info!(
+                target: "winmem_trace",
+                at = format_args!("{at:#x}"),
+                size = format_args!("{dwsize:#x}"),
+                kind = format_args!("{dwfreetype:#x}"),
+                ok,
+                "VirtualFree"
+            );
+        }
+    }
     ok as BOOL
 }
 

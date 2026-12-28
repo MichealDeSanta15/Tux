@@ -321,6 +321,26 @@ impl VkQueueHandle {
             signals.push(VkSemaphoreSubmitInfo::point(semaphore, value));
             raw[index] = Submission { signals: &signals, ..last }.raw();
         }
+        for sub in &raw {
+            unsafe {
+                if sub.signalSemaphoreInfoCount > 0 {
+                    let sig = std::slice::from_raw_parts(sub.pSignalSemaphoreInfos, sub.signalSemaphoreInfoCount as usize);
+                    for s in sig {
+                        if s.value >= (1u64 << 63) {
+                            tracing::warn!(sem = format_args!("{:#x}", s.semaphore), value = format_args!("{:#x}", s.value), "issue: huge signal value");
+                        }
+                    }
+                }
+                if sub.waitSemaphoreInfoCount > 0 {
+                    let waits = std::slice::from_raw_parts(sub.pWaitSemaphoreInfos, sub.waitSemaphoreInfoCount as usize);
+                    for s in waits {
+                        if s.value >= (1u64 << 63) {
+                            tracing::warn!(sem = format_args!("{:#x}", s.semaphore), value = format_args!("{:#x}", s.value), "issue: huge wait value");
+                        }
+                    }
+                }
+            }
+        }
         super::sent::note(**queue, submits);
         let frame = super::reflex::submission();
         if let Some(frame) = &frame {
