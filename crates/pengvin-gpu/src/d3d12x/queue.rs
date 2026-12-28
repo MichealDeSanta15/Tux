@@ -1154,6 +1154,75 @@ pub(crate) fn card_waits_running() -> bool {
     CARD_WAITS.load(Ordering::SeqCst) != 0
 }
 
+/// Says once, after a couple of seconds, why the front of a queue line is not going out.
+fn note_stuck(order: &Order, key: usize, why: &str, front: &Pending) {
+    static STOOD: Mutex<Vec<(usize, u64, Instant, bool)>> = Mutex::new(Vec::new());
+    let now = Instant::now();
+    let mut stood = STOOD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = stood.iter_mut().find(|e| e.0 == key) {
+        if entry.1 != front.given {
+            *entry = (key, front.given, now, false);
+            return;
+        }
+        if entry.3 || now.duration_since(entry.2) < Duration::from_millis(2500) {
+            return;
+        }
+        entry.3 = true;
+    } else {
+        stood.push((key, front.given, now, false));
+        return;
+    }
+    drop(stood);
+    let waits: Vec<String> = front
+        .waits
+        .iter()
+        .map(|w| {
+            let v = backend::initialized().map_or(0, |vk| vk.semaphore_value(w.sem));
+            format!("sem={:#x} want={} at={} submitted={}", w.sem, w.value, v, w.fence.submitted_value())
+        })
+        .collect();
+    let gate = match &front.hold {
+        Some(Hold::Memory(g)) => {
+            let mut bytes = [0u8; 8];
+            let cur = if crumbs::peek(g.at, &mut bytes[..if g.wide { 8 } else { 4 }]) {
+                u64::from_le_bytes(bytes)
+            } else {
+                u64::MAX
+            };
+            format!(
+                "at={:#x} func={} ref={} now={:#x} writer={} published={}",
+                g.at,
+                g.func,
+                g.reference,
+                cur & g.mask,
+                order.has_writer(g),
+                published_meets(g)
+            )
+        }
+        Some(_) => "other hold".to_owned(),
+        None => "none".to_owned(),
+    };
+    let line = order.lines.get(&key);
+    let op = match front.op {
+        Op::Signal { .. } => "signal",
+        Op::Execute(_) => "execute",
+        Op::Present(..) => "present",
+        Op::Mappings(_) => "mappings",
+    };
+    tracing::warn!(
+        key,
+        why,
+        given = front.given,
+        op,
+        busy = line.is_some_and(|l| l.busy),
+        lane_busy = line.and_then(|l| order.lane_busy.get(l.lane).copied()),
+        mappings = front.after,
+        waits = ?waits,
+        gate = %gate,
+        "a queue line's front op stands"
+    );
+}
+
 fn held(order: &mut Order, key: usize, by: Holds) {
     let Some(front) = order.lines.get_mut(&key).and_then(|l| l.ops.front_mut()) else { return };
     front.blocked = match by {
@@ -1217,10 +1286,13 @@ fn drain(mut order: OrderGuard, sender: bool) {
                 let lane_is_busy = order.lane_busy.get(line.lane).copied().unwrap_or(false);
                 if line.busy || lane_is_busy || !ready(&front.waits) {
                     let by = if line.busy || lane_is_busy { Holds::LINE } else { Holds::FENCE };
+                    let why = if line.busy { "line busy" } else if lane_is_busy { "lane busy" } else { "waits not ready" };
+                    note_stuck(&order, key, why, front);
                     held(&mut order, key, by);
                     break;
                 }
                 if !order.mappings.passed(front.after) || order.held_for_apply(front) {
+                    note_stuck(&order, key, "mapping copy", front);
                     held(&mut order, key, Holds::COPY);
                     break;
                 }
@@ -1235,6 +1307,7 @@ fn drain(mut order: OrderGuard, sender: bool) {
                         }
                         None if published_meets(gate) => None,
                         None => {
+                            note_stuck(&order, key, "gate", front);
                             stand(&mut order, key);
                             held(&mut order, key, Holds::MEMORY);
                             break;
